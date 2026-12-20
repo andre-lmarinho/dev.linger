@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -23,12 +24,12 @@ type Service struct {
 	Name, Project string
 	ContainerID   string
 	Docker        bool
-	// Known is true for a process that matches the development server catalog.
-	Known     bool
-	PID       int
-	Endpoints []Endpoint
-	Members   []Service
-	start     uint64
+	Known         bool
+	EditorOpen    bool
+	PID           int
+	Endpoints     []Endpoint
+	Members       []Service
+	start         uint64
 }
 
 type Endpoint struct {
@@ -48,14 +49,84 @@ func Scan(ctx context.Context) ([]Service, error) {
 	if err != nil {
 		return nil, err
 	}
-	owners := processOwners("/proc", os.Getuid(), listeners)
-	return collect(listeners, owners, docker(ctx)), nil
+	processes := readProcesses("/proc", os.Getuid())
+	services := collect(listeners, associateSockets("/proc", processes, listeners), docker(ctx))
+	home, _ := os.UserHomeDir()
+	if home != "" {
+		home = filepath.Clean(home)
+	}
+	markProjects(services, processes, home)
+	return services, nil
 }
 
-// executableName names an unrecognized process. Chromium and Electron rewrite
-// their command line into one space-separated argument, so a lone argument
-// with spaces keeps only its first word, unless the whole argument is an
-// existing path such as "/opt/My App/app".
+// VS Code's own processes run in $HOME; only servers its extensions start run in the workspace.
+// shortcut: a VS Code window with no such server never counts as open; find another signal if users miss notifications.
+// shortcut: JetBrains IDEs run as java and are not detected; match their launcher if users ask.
+var editors = map[string]bool{
+	"code": true, "code-insiders": true, "codium": true, "cursor": true, "windsurf": true,
+	"zed": true, "zeditor": true, "nvim": true, "vim": true, "hx": true, "emacs": true,
+	"subl": true, "sublime_text": true,
+}
+
+// dirNamed returns "" unless exactly one directory matches: a wrong match
+// would let "Stop all" reach another project's containers.
+func dirNamed(name string, dirs []string, isProject func(string) bool) string {
+	match := ""
+	for _, dir := range dirs {
+		for d := dir; isProject(d); d = filepath.Dir(d) {
+			if filepath.Base(d) != name {
+				continue
+			}
+			if match != "" && match != d {
+				return ""
+			}
+			match = d
+		}
+	}
+	return match
+}
+
+func markProjects(services []Service, processes map[int]process, home string) {
+	isProject := func(dir string) bool { return dir != "" && dir != "/" && dir != home }
+	var open []string
+	for _, p := range processes {
+		if isProject(p.cwd) && editors[executableName(p.args)] {
+			open = append(open, p.cwd)
+		}
+	}
+	for i := range services {
+		if !isProject(services[i].Project) {
+			services[i].Project = ""
+		}
+	}
+	// Supabase CLI containers name their Compose project but not its directory;
+	// Compose and Supabase both name a project after its directory by default.
+	dirs := slices.Clone(open)
+	for _, s := range services {
+		if s.Project != "" {
+			dirs = append(dirs, s.Project)
+		}
+	}
+	for i := range services {
+		if s := &services[i]; s.Docker && len(s.Members) > 0 && s.Project == "" {
+			s.Project = dirNamed(s.Name, dirs, isProject)
+		}
+	}
+	within := func(dir, parent string) bool { return dir == parent || strings.HasPrefix(dir, parent+"/") }
+	for i := range services {
+		if services[i].Project == "" {
+			continue
+		}
+		for _, cwd := range open {
+			if within(cwd, services[i].Project) || within(services[i].Project, cwd) {
+				services[i].EditorOpen = true
+				break
+			}
+		}
+	}
+}
+
+// Chromium and Electron rewrite their argv into one space-separated argument.
 func executableName(args []string) string {
 	if len(args) == 0 {
 		return ""
@@ -63,14 +134,17 @@ func executableName(args []string) string {
 	first := args[0]
 	if len(args) == 1 && strings.ContainsRune(first, ' ') {
 		if _, err := os.Stat(first); err != nil {
-			first = strings.Fields(first)[0]
+			fields := strings.Fields(first)
+			if len(fields) == 0 {
+				return ""
+			}
+			first = fields[0]
 		}
 	}
 	return filepath.Base(first)
 }
 
-// Key identifies a service across scans: the same process or container keeps
-// its key, and a new process with a reused PID gets a different one.
+// The start time makes a reused PID a different key.
 func (s Service) Key() string {
 	switch {
 	case s.Docker && len(s.Members) > 0:

@@ -35,40 +35,36 @@ const (
 
 	watcherRetryDelay = 5 * time.Second
 
-	// stopSettleDelay gives stopped processes time to exit before the rescan.
 	stopSettleDelay = time.Second
-
-	// maxNameLen keeps an unexpectedly long process name from widening the menu.
-	maxNameLen = 40
+	maxNameLen      = 40
 )
 
-// action is what a clickable menu row does: stop services or open a URL.
 type action struct {
 	stop []monitor.Service
 	url  string
 }
 
 type Tray struct {
-	conn  *dbus.Conn
-	props *prop.Properties
-	mu    sync.RWMutex
-	// menu is the rendered top level; actions maps its clickable row IDs.
-	menu    []layout
-	actions map[int32]action
-	// ids keeps each row's ID while the row's key stays in the menu, so an
-	// open menu survives a rescan.
+	conn             *dbus.Conn
+	props            *prop.Properties
+	mu               sync.RWMutex
+	menu             []layout
+	actions          map[int32]action
 	ids, previousIDs map[string]int32
 	projects         int
 	nextID           int32
 	revision         uint32
 	// notice explains why the last scan failed; empty when it succeeded.
-	notice string
-	ctx    context.Context
-	stop   func(context.Context, monitor.Service) error
-	open   func(url string) error
-	notify func(summary, body string)
-	// refresh asks the scan loop for an early scan; see Refresh.
-	refresh chan struct{}
+	notice     string
+	ctx        context.Context
+	stop       func(context.Context, monitor.Service) error
+	open       func(url string) error
+	notify     func(summary, body string, actions []string) uint32
+	groups     map[string]group
+	editorOpen map[string]bool
+	pendingMu  sync.Mutex
+	pending    map[uint32][]monitor.Service
+	refresh    chan struct{}
 
 	// Lifecycle of the D-Bus watcher observer.
 	cancel    context.CancelFunc
@@ -202,7 +198,7 @@ func (t *Tray) watchWatcher(
 				return
 			}
 
-			if !isWatcherAcquired(signal) {
+			if t.handleNotification(signal) || !isWatcherAcquired(signal) {
 				continue
 			}
 
@@ -229,7 +225,7 @@ func New(ctx context.Context) (*Tray, error) {
 		return nil, err
 	}
 	t := &Tray{conn: conn, ctx: ctx, stop: monitor.Stop, open: openURL, refresh: make(chan struct{}, 1)}
-	t.notify = func(summary, body string) { notify(ctx, conn, summary, body) }
+	t.notify = func(summary, body string, actions []string) uint32 { return notify(ctx, conn, summary, body, actions) }
 	t.setServices(nil)
 	fail := func(err error) (*Tray, error) { conn.Close(); return nil, err }
 	name := fmt.Sprintf("org.kde.StatusNotifierItem-%d-1", os.Getpid())
@@ -271,16 +267,26 @@ func New(ctx context.Context) (*Tray, error) {
 		dbus.WithMatchOption("arg0", "org.kde.StatusNotifierWatcher"),
 	}
 
+	notificationOptions := []dbus.MatchOption{
+		dbus.WithMatchOption("interface", "org.freedesktop.Notifications"),
+		dbus.WithMatchOption("path", "/org/freedesktop/Notifications"),
+	}
+
 	conn.Signal(signals)
 
 	if err := conn.AddMatchSignal(matchOptions...); err != nil {
 		conn.RemoveSignal(signals)
 		return fail(fmt.Errorf("subscribe to watcher changes: %w", err))
 	}
+	if err := conn.AddMatchSignal(notificationOptions...); err != nil {
+		log.Printf("subscribe to notification actions: %v", err)
+	}
 
 	cleanupSignals := func() {
-		if err := conn.RemoveMatchSignal(matchOptions...); err != nil {
-			log.Printf("remove watcher signal match: %v", err)
+		for _, options := range [][]dbus.MatchOption{matchOptions, notificationOptions} {
+			if err := conn.RemoveMatchSignal(options...); err != nil {
+				log.Printf("remove signal match: %v", err)
+			}
 		}
 		conn.RemoveSignal(signals)
 	}
@@ -326,9 +332,16 @@ func trayIcon(active bool) []pixmap {
 func (t *Tray) Update(services []monitor.Service, scanErr error) {
 	t.mu.Lock()
 	changed := t.applyUpdate(services, scanErr)
+	var closed []group
+	if scanErr == nil {
+		closed = t.editorsClosed()
+	}
 	projects := t.projects
 	rev := t.revision
 	t.mu.Unlock()
+	for _, g := range closed {
+		go t.notifyClosed(g)
+	}
 	if !changed {
 		return
 	}
@@ -339,8 +352,6 @@ func (t *Tray) Update(services []monitor.Service, scanErr error) {
 	t.conn.Emit(menuPath, "com.canonical.dbusmenu.LayoutUpdated", rev, int32(0))
 }
 
-// Refresh delivers a request for an early scan: the menu is opening, or a
-// stop action just finished.
 func (t *Tray) Refresh() <-chan struct{} { return t.refresh }
 
 func (t *Tray) requestRefresh() {
@@ -350,8 +361,7 @@ func (t *Tray) requestRefresh() {
 	}
 }
 
-// applyUpdate renders the menu and reports whether it changed. An unchanged
-// menu is not announced: some trays close an open menu on every update.
+// Some trays close an open menu on every LayoutUpdated, so an unchanged menu is not announced.
 func (t *Tray) applyUpdate(services []monitor.Service, scanErr error) bool {
 	previous, notice := t.menu, t.notice
 	t.notice = ""
@@ -394,22 +404,17 @@ func (t *Tray) SecondaryActivate(int32, int32) *dbus.Error { return nil }
 func (t *Tray) ContextMenu(int32, int32) *dbus.Error       { return nil }
 func (t *Tray) Scroll(int32, string) *dbus.Error           { return nil }
 
-// group is one submenu: a project and the services that belong to it.
 type group struct {
 	key, title string
 	services   []monitor.Service
 }
 
-// groupServices puts each service under its project. Development servers and
-// containers join the project directory they run in; Compose projects without
-// a directory and standalone containers get their own groups. Unrecognized
-// listeners go to other, which no "stop all" action ever includes.
 func groupServices(services []monitor.Service) (projects []group, other group) {
 	index := map[string]int{}
 	for _, s := range services {
 		var key, title string
 		switch {
-		case isProjectDir(s.Project) && (s.Known || s.Docker):
+		case s.Project != "" && (s.Known || s.Docker):
 			key, title = "dir:"+s.Project, filepath.Base(s.Project)
 		case s.Docker && len(s.Members) > 0:
 			key, title = "compose:"+s.Name, s.Name
@@ -434,20 +439,8 @@ func groupServices(services []monitor.Service) (projects []group, other group) {
 	return projects, other
 }
 
-// isProjectDir rejects directories that are not a project: a server started
-// from / or straight from the home directory.
-func isProjectDir(dir string) bool {
-	if dir == "" || dir == "/" {
-		return false
-	}
-	home, err := os.UserHomeDir()
-	return err != nil || filepath.Clean(dir) != filepath.Clean(home)
-}
-
-// setServices renders the menu. A row keeps its ID only while its key, such
-// as "stop this process", stays in the menu; a returning or new key gets a
-// fresh ID. A D-Bus client holding an old ID therefore acts on the same thing
-// or on nothing, never on another service.
+// A row keeps its ID only while its key stays in the menu, so a client holding
+// an old ID acts on the same thing or on nothing, never on another service.
 func (t *Tray) setServices(services []monitor.Service) {
 	t.actions = map[int32]action{}
 	t.previousIDs, t.ids = t.ids, map[string]int32{}
@@ -458,6 +451,10 @@ func (t *Tray) setServices(services []monitor.Service) {
 	}
 	projects, other := groupServices(services)
 	t.projects = len(projects)
+	t.groups = make(map[string]group, len(projects))
+	for _, g := range projects {
+		t.groups[g.key] = g
+	}
 	sections := [][]layout{{textRow(headerID, projectsTitle(len(projects)))}}
 	var menus []layout
 	for _, g := range projects {
@@ -478,10 +475,6 @@ func (t *Tray) setServices(services []monitor.Service) {
 	t.menu = t.join(sections)
 }
 
-// groupMenu lists one group: stop the whole group first, then each service,
-// then the addresses that open in a browser.
-// Other listeners get neither: they are not dev servers, and their ports
-// would only crowd the top level.
 func (t *Tray) groupMenu(g group, project bool) layout {
 	var all, each, open []layout
 	if project && len(g.services) > 1 {
@@ -539,7 +532,6 @@ func portsOf(s monitor.Service) []uint16 {
 	return ports
 }
 
-// formatPorts writes ":3000, :8000", keeping the first max ports when max > 0.
 func formatPorts(ports []uint16, max int) string {
 	var b strings.Builder
 	for i, port := range ports {
@@ -566,7 +558,6 @@ func joinParts(parts ...string) string {
 	return strings.Join(kept, " · ")
 }
 
-// join puts a separator between the non-empty sections.
 func (t *Tray) join(sections [][]layout) []layout {
 	var items []layout
 	for _, section := range sections {
@@ -581,8 +572,6 @@ func (t *Tray) join(sections [][]layout) []layout {
 	return items
 }
 
-// newID returns the row ID for key: the previous render's ID when the key was
-// already there, otherwise a fresh one.
 func (t *Tray) newID(key string) int32 {
 	if id, ok := t.previousIDs[key]; ok {
 		t.ids[key] = id
@@ -664,7 +653,7 @@ func limitDepth(item layout, depth int32) layout {
 		item.Children = []dbus.Variant{}
 		return item
 	}
-	// Copy: the children are shared with the stored menu.
+	// The children are shared with the stored menu.
 	children := make([]dbus.Variant, len(item.Children))
 	for i, child := range item.Children {
 		next := depth
@@ -730,8 +719,6 @@ func (t *Tray) Event(id int32, eventID string, _ dbus.Variant, _ uint32) *dbus.E
 	return nil
 }
 
-// stopServices stops every service at once, reports failures, then asks for
-// a scan so stopped services leave the menu without waiting for the next tick.
 func (t *Tray) stopServices(ctx context.Context, services []monitor.Service) {
 	var wg sync.WaitGroup
 	for _, service := range services {
@@ -754,27 +741,117 @@ func (t *Tray) stopServices(ctx context.Context, services []monitor.Service) {
 func (t *Tray) report(summary string, err error) {
 	log.Printf("%s: %v", summary, err)
 	if t.notify != nil {
-		t.notify(summary, err.Error())
+		t.notify(summary, err.Error(), nil)
 	}
+}
+
+func (t *Tray) editorsClosed() []group {
+	open := map[string]bool{}
+	for _, g := range t.groups {
+		now := slices.ContainsFunc(g.services, func(s monitor.Service) bool { return s.EditorOpen })
+		for _, id := range identities(g) {
+			open[id] = open[id] || now
+		}
+	}
+	var closed []group
+	for _, g := range t.groups {
+		ids := identities(g)
+		was := slices.ContainsFunc(ids, func(id string) bool { return t.editorOpen[id] })
+		if was && !slices.ContainsFunc(ids, func(id string) bool { return open[id] }) {
+			closed = append(closed, g)
+		}
+	}
+	t.editorOpen = open
+	return closed
+}
+
+// A project's Compose containers keep their Compose identity when the server
+// that tied them to its directory exits with the editor and they regroup alone.
+func identities(g group) []string {
+	ids := []string{g.key}
+	for _, s := range g.services {
+		if s.Docker && len(s.Members) > 0 {
+			ids = append(ids, "compose:"+s.Name)
+		}
+	}
+	return ids
+}
+
+func (t *Tray) notifyClosed(g group) {
+	if t.notify == nil {
+		return
+	}
+	lines := make([]string, len(g.services))
+	for i, s := range g.services {
+		lines[i] = strings.TrimPrefix(stopLabel(s), "Stop ")
+	}
+	action := "Stop"
+	if len(g.services) > 1 {
+		action = fmt.Sprintf("Stop all (%d)", len(g.services))
+	}
+	// Held across Notify so a close or click signal cannot arrive before the ID is registered.
+	t.pendingMu.Lock()
+	defer t.pendingMu.Unlock()
+	id := t.notify("Editor closed: "+g.title+" is still running", strings.Join(lines, "\n"), []string{"stop", action})
+	if id == 0 {
+		return
+	}
+	if t.pending == nil {
+		t.pending = map[uint32][]monitor.Service{}
+	}
+	t.pending[id] = g.services
+}
+
+func (t *Tray) handleNotification(signal *dbus.Signal) bool {
+	if signal == nil || len(signal.Body) != 2 {
+		return false
+	}
+	id, ok := signal.Body[0].(uint32)
+	if !ok {
+		return false
+	}
+	switch signal.Name {
+	case "org.freedesktop.Notifications.ActionInvoked":
+		t.pendingMu.Lock()
+		services := t.pending[id]
+		delete(t.pending, id)
+		t.pendingMu.Unlock()
+		ctx := t.ctx
+		if signal.Body[1] == "stop" && len(services) > 0 {
+			if ctx == nil {
+				ctx = context.Background()
+			}
+			go t.stopServices(ctx, services)
+		}
+	case "org.freedesktop.Notifications.NotificationClosed":
+		t.pendingMu.Lock()
+		delete(t.pending, id)
+		t.pendingMu.Unlock()
+	default:
+		return false
+	}
+	return true
 }
 
 func openURL(url string) error {
-	// Event already runs this in its own goroutine, so waiting is safe and
-	// lets a failure reach the notification.
+	// Event runs this in its own goroutine; waiting lets a failure reach the notification.
 	return exec.Command("xdg-open", url).Run()
 }
 
-// notify shows a desktop notification. It is best effort: without a
-// notification server the failure is already in the log.
-func notify(ctx context.Context, conn *dbus.Conn, summary, body string) {
+func notify(ctx context.Context, conn *dbus.Conn, summary, body string, actions []string) uint32 {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	call := conn.Object("org.freedesktop.Notifications", "/org/freedesktop/Notifications").CallWithContext(ctx,
-		"org.freedesktop.Notifications.Notify", 0,
-		"DevLinger", uint32(0), "dialog-warning", summary, body, []string{}, map[string]dbus.Variant{}, int32(-1))
-	if call.Err != nil {
-		log.Printf("notify: %v", call.Err)
+	if actions == nil {
+		actions = []string{}
 	}
+	var id uint32
+	err := conn.Object("org.freedesktop.Notifications", "/org/freedesktop/Notifications").CallWithContext(ctx,
+		"org.freedesktop.Notifications.Notify", 0,
+		"DevLinger", uint32(0), "dialog-warning", summary, body, actions, map[string]dbus.Variant{}, int32(-1)).Store(&id)
+	if err != nil {
+		log.Printf("notify: %v", err)
+	}
+	return id
 }
 
 func (t *Tray) EventGroup(events []event) ([]int32, *dbus.Error) {
@@ -784,8 +861,6 @@ func (t *Tray) EventGroup(events []event) ([]int32, *dbus.Error) {
 	return []int32{}, nil
 }
 
-// AboutToShow rescans when the menu opens, so it never shows a list up to one
-// scan interval old for long.
 func (t *Tray) AboutToShow(id int32) (bool, *dbus.Error) {
 	if id == 0 {
 		t.requestRefresh()
