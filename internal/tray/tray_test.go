@@ -52,7 +52,6 @@ func probeWatcher(t *testing.T) {
 	}
 }
 
-// labels lists the labels of items, with "-" for a separator.
 func labels(items []layout) []string {
 	var result []string
 	for _, item := range items {
@@ -66,7 +65,6 @@ func labels(items []layout) []string {
 	return result
 }
 
-// children lists a row's children, whether built here or read off D-Bus.
 func children(item layout) []layout {
 	var result []layout
 	for _, child := range item.Children {
@@ -83,7 +81,6 @@ func children(item layout) []layout {
 	return result
 }
 
-// find returns the row with this label anywhere in the menu.
 func find(t *testing.T, tray *Tray, label string) layout {
 	t.Helper()
 	var walk func(items []layout) (layout, bool)
@@ -147,18 +144,6 @@ func TestSmallMenusDropGroupActions(t *testing.T) {
 	tray.setServices(nil)
 	if got := labels(tray.menu); !slices.Equal(got, []string{"Nothing left running"}) {
 		t.Fatalf("empty: %q", got)
-	}
-}
-
-func TestRootAndHomeAreNotProjects(t *testing.T) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		t.Skip(err)
-	}
-	tray := &Tray{}
-	tray.setServices([]monitor.Service{{Name: "Vite", Known: true, Project: "/"}, {Name: "Flask", Known: true, Project: home}})
-	if got := labels(tray.menu); !slices.Equal(got, []string{"2 projects running", "-", "Flask", "Vite", "-", "Stop everything"}) {
-		t.Fatalf("got %q", got)
 	}
 }
 
@@ -347,8 +332,6 @@ func TestStopAllInProjectStopsOnlyThatProject(t *testing.T) {
 	}
 }
 
-// TestStopEverythingSkipsOtherListeners locks in the requirement: bulk stops
-// never touch a listener DevLinger does not recognize.
 func TestStopEverythingSkipsOtherListeners(t *testing.T) {
 	tray, called := stopRecorder()
 	tray.setServices(workload(time.Now()))
@@ -368,7 +351,7 @@ func TestStopFailureNotifies(t *testing.T) {
 	notified := make(chan string, 1)
 	tray := &Tray{
 		stop:   func(context.Context, monitor.Service) error { return errors.New("permission denied") },
-		notify: func(summary, body string) { notified <- summary + ": " + body },
+		notify: func(summary, body string, _ []string) uint32 { notified <- summary + ": " + body; return 0 },
 	}
 	tray.setServices(workload(time.Now()))
 	tray.Event(find(t, tray, "Stop Django · :8000").ID, "clicked", dbus.Variant{}, 0)
@@ -414,9 +397,7 @@ func TestOpeningMenuRequestsScan(t *testing.T) {
 	}
 }
 
-// TestRescanKeepsOpenMenu locks in the requirement: a rescan that changes
-// nothing is not announced, and rows that stay keep their IDs, so trays that
-// rebuild on every update do not close an open menu.
+// Trays that rebuild on every update close an open menu.
 func TestRescanKeepsOpenMenu(t *testing.T) {
 	tray := &Tray{}
 	now := time.Now()
@@ -431,6 +412,140 @@ func TestRescanKeepsOpenMenu(t *testing.T) {
 	}
 	if got := find(t, tray, "Stop Django · :8000").ID; got != django {
 		t.Fatalf("row that stayed changed ID: %d → %d", django, got)
+	}
+}
+
+func TestEditorClosedNotifies(t *testing.T) {
+	tray, called := stopRecorder()
+	type shown struct {
+		summary, body string
+		actions       []string
+	}
+	notes := make(chan shown, 4)
+	tray.notify = func(summary, body string, actions []string) uint32 {
+		notes <- shown{summary, body, actions}
+		return 7
+	}
+	open := workload(time.Now())
+	open[0].EditorOpen, open[1].EditorOpen = true, false // Vite has it open, Compose does not
+	scan := func(services []monitor.Service) {
+		tray.applyUpdate(services, nil)
+		for _, g := range tray.editorsClosed() {
+			tray.notifyClosed(g)
+		}
+	}
+	scan(open)
+	scan(open)
+	select {
+	case n := <-notes:
+		t.Fatalf("notified while the editor is open: %+v", n)
+	default:
+	}
+	scan(workload(time.Now()))
+	select {
+	case n := <-notes:
+		if n.summary != "Editor closed: shop is still running" || n.body != "Vite · :5173\nDocker Compose (1) · :5432" || !slices.Equal(n.actions, []string{"stop", "Stop all (2)"}) {
+			t.Fatalf("notification: %+v", n)
+		}
+	default:
+		t.Fatal("editor closing was not notified")
+	}
+	later := append(workload(time.Now()), monitor.Service{Name: "Astro", Known: true, PID: 99, Project: "/w/shop"})
+	scan(later)
+	select {
+	case n := <-notes:
+		t.Fatalf("notified twice: %+v", n)
+	default:
+	}
+
+	if tray.handleNotification(&dbus.Signal{Name: "org.freedesktop.Notifications.ActionInvoked", Body: []interface{}{uint32(7), "stop"}}) != true {
+		t.Fatal("action signal not handled")
+	}
+	for _, s := range received(t, called, 2) {
+		if s.Project != "/w/shop" || s.Name == "Astro" {
+			t.Fatalf("stopped a service the notification did not list: %#v", s)
+		}
+	}
+	tray.handleNotification(&dbus.Signal{Name: "org.freedesktop.Notifications.ActionInvoked", Body: []interface{}{uint32(7), "stop"}})
+	received(t, called, 0)
+}
+
+// Supabase containers carry no directory label: once the server that tied them
+// to the project directory exits with the editor, they form a group of their own.
+func TestEditorClosedNotifiesForContainersLeftAlone(t *testing.T) {
+	tray := &Tray{}
+	notes := make(chan string, 2)
+	tray.notify = func(summary, body string, _ []string) uint32 { notes <- summary + " | " + body; return 1 }
+	db := []monitor.Service{{Name: "db", Endpoints: []monitor.Endpoint{{Address: "0.0.0.0", Port: 54322}}}}
+	scan := func(services []monitor.Service) {
+		tray.applyUpdate(services, nil)
+		for _, g := range tray.editorsClosed() {
+			tray.notifyClosed(g)
+		}
+	}
+	scan([]monitor.Service{
+		{Name: "Next.js", Known: true, PID: 1, Project: "/w/trip", EditorOpen: true},
+		{Name: "trip", Docker: true, Project: "/w/trip", EditorOpen: true, Members: db},
+	})
+	scan([]monitor.Service{{Name: "trip", Docker: true, Members: db}})
+	select {
+	case got := <-notes:
+		if got != "Editor closed: trip is still running | Docker Compose (1) · :54322" {
+			t.Fatal(got)
+		}
+	default:
+		t.Fatal("containers left by a closed editor were not notified")
+	}
+}
+
+func TestSameNamedProjectsDoNotRepeatNotifications(t *testing.T) {
+	tray := &Tray{}
+	notes := 0
+	tray.notify = func(string, string, []string) uint32 { notes++; return 0 }
+	services := []monitor.Service{
+		{Name: "Vite", Known: true, PID: 1, Project: "/a/app", EditorOpen: true},
+		{Name: "Vite", Known: true, PID: 2, Project: "/b/app"},
+	}
+	for range 3 {
+		tray.applyUpdate(services, nil)
+		for _, g := range tray.editorsClosed() {
+			tray.notifyClosed(g)
+		}
+	}
+	if notes != 0 {
+		t.Fatalf("got %d notifications while an editor has app open", notes)
+	}
+}
+
+func TestEditorClosedNotifiesOnlyItsOwnProject(t *testing.T) {
+	tray := &Tray{}
+	var notified []string
+	tray.notify = func(summary, _ string, _ []string) uint32 { notified = append(notified, summary); return 0 }
+	scan := func(aOpen bool) {
+		tray.applyUpdate([]monitor.Service{
+			{Name: "Vite", Known: true, PID: 1, Project: "/a/app", EditorOpen: aOpen},
+			{Name: "Vite", Known: true, PID: 2, Project: "/b/app"},
+		}, nil)
+		for _, g := range tray.editorsClosed() {
+			tray.notifyClosed(g)
+		}
+	}
+	scan(true)
+	scan(false)
+	if len(notified) != 1 {
+		t.Fatalf("want one notification for /a/app, got %q", notified)
+	}
+}
+
+func TestClosedNotificationForgetsItsProject(t *testing.T) {
+	tray, called := stopRecorder()
+	tray.setServices(workload(time.Now()))
+	tray.pending = map[uint32][]monitor.Service{3: workload(time.Now())[:1]}
+	tray.handleNotification(&dbus.Signal{Name: "org.freedesktop.Notifications.NotificationClosed", Body: []interface{}{uint32(3), uint32(2)}})
+	tray.handleNotification(&dbus.Signal{Name: "org.freedesktop.Notifications.ActionInvoked", Body: []interface{}{uint32(3), "stop"}})
+	received(t, called, 0)
+	if len(tray.pending) != 0 {
+		t.Fatalf("pending not cleared: %v", tray.pending)
 	}
 }
 

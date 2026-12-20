@@ -65,6 +65,24 @@ sockets and processes that DevLinger cannot read do not appear.
 
 If a stop fails, DevLinger shows a desktop notification with the reason.
 
+## When you close your editor
+
+When an editor closes a project whose services keep running, DevLinger shows a
+notification that lists them, with a button that stops them. Dismiss it to keep
+them running.
+
+DevLinger counts a project as open while an editor process runs inside its
+directory or in a directory that contains it. VS Code, VSCodium, Cursor,
+Windsurf, Zed, Neovim, Vim, Helix, Emacs, and Sublime Text are recognized.
+JetBrains IDEs are not. VS Code and its forks count only while one of their
+extensions runs a language server for the project, which most do once you open
+a source file. A project with no editor open when DevLinger starts
+does not get a notification.
+
+Compose projects that do not record their directory, such as the containers
+the Supabase CLI starts, join the project directory with the same name when
+exactly one such directory is in use.
+
 ## Detection and stopping
 
 DevLinger reads active TCP listeners from `/proc` and matches them to processes owned by your user. It names supported development servers and shows other processes by executable name. It omits sockets shared by multiple processes and processes it cannot read.
