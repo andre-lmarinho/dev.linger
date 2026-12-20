@@ -37,7 +37,7 @@ If you installed the `v0.1.0` DEB, run the install command once to move to the
 repository.
 
 For other distributions, the
-[`v0.4.2` release](https://github.com/andre-lmarinho/dev.linger/releases/tag/v0.4.2)
+[`v0.4.3` release](https://github.com/andre-lmarinho/dev.linger/releases/tag/v0.4.3)
 has a DEB, an RPM, an AppImage, and `SHA256SUMS`. Remove the RPM with
 `sudo rpm -e devlinger`. The AUR package is not published yet; Arch users can
 build it from [`packaging/aur`](packaging/aur).
