@@ -233,6 +233,27 @@ func TestAncestorAndListeners(t *testing.T) {
 	}
 }
 
+func TestExecutableName(t *testing.T) {
+	for args, want := range map[string]string{
+		"/usr/bin/node\x00server.js":                         "node",
+		"/opt/google/chrome/chrome --type=utility --lang=en": "chrome",
+	} {
+		if got := executableName(strings.Split(args, "\x00")); got != want {
+			t.Errorf("%q: got %q, want %q", args, got, want)
+		}
+	}
+	app := filepath.Join(t.TempDir(), "My App")
+	if err := os.WriteFile(app, nil, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got := executableName([]string{app}); got != "My App" {
+		t.Errorf("existing path with a space: got %q", got)
+	}
+	if executableName(nil) != "" {
+		t.Error("no arguments must give no name")
+	}
+}
+
 func TestDescendantSocketOwnersRemainSeparate(t *testing.T) {
 	proc := t.TempDir()
 	for _, p := range []struct {
@@ -274,8 +295,8 @@ func TestDescendantSocketOwnersRemainSeparate(t *testing.T) {
 	if _, ok := owners["shared"]; ok {
 		t.Fatalf("shared socket attributed to an arbitrary owner: %#v", owners["shared"])
 	}
-	if _, ok := owners["333"]; ok {
-		t.Fatal("unrecognized process accepted")
+	if owners["333"].PID != 13 || owners["333"].Name != "other" {
+		t.Fatalf("unrecognized listener not shown: %#v", owners["333"])
 	}
 	got := collect([]listener{{"127.0.0.1", 3000, "111"}, {"::1", 3000, "111"}, {"127.0.0.1", 4000, "222"}}, owners, nil)
 	if len(got) != 2 || got[0].PID != 11 || len(got[0].Endpoints) != 2 || got[1].PID != 12 {

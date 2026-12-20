@@ -112,7 +112,7 @@ func TestControlledWorkload(t *testing.T) {
 		t.Fatalf("listeners: %d, error: %v", len(listeners), err)
 	}
 	owners := processOwners(root, os.Getuid(), listeners)
-	if len(owners) != recognizedListeners || owners["5000"].Name != "Python HTTP server" {
+	if len(owners) != recognizedListeners+otherListeners || owners["5000"].Name != "Python HTTP server" {
 		t.Fatalf("unexpected owners: %#v", owners)
 	}
 	if _, ok := owners["5015"]; ok {
@@ -123,22 +123,24 @@ func TestControlledWorkload(t *testing.T) {
 		t.Fatalf("containers: got %d, want 8", len(containers))
 	}
 	services := collect(listeners, owners, containers)
-	if len(services) != 7 {
-		t.Fatalf("got %d services, want 7", len(services))
+	if len(services) != 12 {
+		t.Fatalf("got %d services, want 12", len(services))
 	}
-	var local, compose, standalone int
+	var local, other, compose, standalone int
 	for _, service := range services {
 		switch {
-		case !service.Docker:
+		case !service.Docker && service.Known:
 			local++
+		case !service.Docker:
+			other++
 		case len(service.Members) == 3:
 			compose++
 		case service.ContainerID != "":
 			standalone++
 		}
 	}
-	if local != 3 || compose != 2 || standalone != 2 {
-		t.Fatalf("services: local=%d compose=%d standalone=%d", local, compose, standalone)
+	if local != 3 || other != otherListeners || compose != 2 || standalone != 2 {
+		t.Fatalf("services: local=%d other=%d compose=%d standalone=%d", local, other, compose, standalone)
 	}
 }
 
