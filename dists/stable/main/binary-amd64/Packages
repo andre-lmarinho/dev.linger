@@ -108,3 +108,14 @@ SHA1: 8bdb8ad793e39eabfebda8d9752d1b62a8fa9ffa
 SHA256: e03705f77f78c155d18247b41dfaf0a4d497edf683d2f6994f30ef8420ce8d5a
 Description: Linux system tray monitor for local development services
 
+Package: devlinger
+Version: 0.4.3
+Architecture: amd64
+Maintainer: DevLinger contributors
+Filename: pool/devlinger_0.4.3_amd64.deb
+Size: 2971726
+MD5sum: 7beb0289dd03106f1e02c4dc6930de8e
+SHA1: 535f3ea53daa84531d13ac22883d9e3e7e602027
+SHA256: bcc4b57ab2097622a1fa3e558b93f9fb7a8b9e948a4e1e45fee01af50d4d7bdc
+Description: Linux system tray monitor for local development services
+
