@@ -14,7 +14,7 @@ Measured for the `v0.4.1` release candidate on 2026-11-18 with Go 1.27.3 and the
 | Layout `B/op` | 39,281 | ≤ 42,600 | Exact on any machine with Go 1.27.3 |
 | Release binary | 8,495,367 bytes | comparator verdict | Exact for the same Go toolchain |
 
-Layout rows: measured after the project-grouped menu. Other rows: `v0.4.1`.
+Layout rows: measured for `v0.4.2`, after the project-grouped menu. Other rows: `v0.4.1`.
 
 ## How to verify
 
