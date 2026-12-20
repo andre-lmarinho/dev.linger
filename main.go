@@ -53,6 +53,7 @@ func main() {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
+			case <-t.Refresh():
 			}
 		}
 	}()

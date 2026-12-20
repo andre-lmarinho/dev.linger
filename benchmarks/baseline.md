@@ -10,9 +10,11 @@ Measured for the `v0.4.1` release candidate on 2026-11-18 with Go 1.27.3 and the
 |---|---:|---:|---|
 | Discovery `allocs/op` | 14,881 | ≤ 15,200 | Exact on any machine with Go 1.27.3 |
 | Discovery `B/op` | ~1,23–1,31 MB | ≤ 1,400,000 | Varies a few % with GC state; ceiling is the contract |
-| Layout `allocs/op` | 235 | ≤ 245 | Exact on any machine with Go 1.27.3 |
-| Layout `B/op` | 14,681 | ≤ 15,500 | Exact on any machine with Go 1.27.3 |
+| Layout `allocs/op` | 628 | ≤ 660 | Exact on any machine with Go 1.27.3 |
+| Layout `B/op` | 39,281 | ≤ 42,600 | Exact on any machine with Go 1.27.3 |
 | Release binary | 8,495,367 bytes | comparator verdict | Exact for the same Go toolchain |
+
+Layout rows: measured after the project-grouped menu. Other rows: `v0.4.1`.
 
 ## How to verify
 
