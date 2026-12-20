@@ -10,7 +10,7 @@ You need Linux, a session D-Bus, and a tray that provides a StatusNotifierWatche
 
 ### Debian or Ubuntu (amd64)
 
-The signed APT repository is live and currently serves version `0.4.1`. Install with:
+The signed APT repository is live and currently serves version `0.4.2`. Install with:
 
 ```sh
 curl -fsSL https://andre-lmarinho.github.io/dev.linger/install.sh | bash
@@ -24,12 +24,12 @@ If you installed the `v0.1.0` DEB, run the same installation command once to add
 
 ### Other Linux packages
 
-The [current `v0.4.1` release](https://github.com/andre-lmarinho/dev.linger/releases/tag/v0.4.1) contains:
+The [current `v0.4.2` release](https://github.com/andre-lmarinho/dev.linger/releases/tag/v0.4.2) contains:
 
-- `devlinger_0.4.1_amd64.deb` with SHA-256 `39f2d020e5d8d0341e8d63f55c1273bb4f6947ef51d5731ff83271ecfe184509`
-- `devlinger-0.4.1-1.x86_64.rpm` with SHA-256 `eb04fd5b87a4c787d60c44a4835734949e73fff635ab86aaee05d672cb05b28d`
-- `DevLinger-0.4.1-x86_64.AppImage` with SHA-256 `e1f70cd9daed202921d1c7c9aec51ab8a424e362cb7596f0294662ff59a31c39`
-- `SHA256SUMS`
+- `devlinger_0.4.2_amd64.deb`
+- `devlinger-0.4.2-1.x86_64.rpm`
+- `DevLinger-0.4.2-x86_64.AppImage`
+- `SHA256SUMS`, with the SHA-256 of each file
 
 Install the DEB or RPM with your package manager. To remove the RPM, run `sudo rpm -e devlinger`. To run the AppImage, make it executable and launch it.
 
