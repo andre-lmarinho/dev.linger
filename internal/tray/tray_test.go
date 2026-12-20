@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -114,17 +115,17 @@ func workload(now time.Time) []monitor.Service {
 func TestMenuGroupsByProject(t *testing.T) {
 	tray := &Tray{}
 	tray.setServices(workload(time.Now()))
-	want := []string{"2 projects running", "-", "api · :8000", "shop · :5173, :5432", "-", "Other listeners (1)", "-", "Stop everything"}
+	want := []string{"api :8000", "shop :5173, :5432", "-", "Other listeners (1)", "-", "Stop everything"}
 	if got := labels(tray.menu); !slices.Equal(got, want) {
 		t.Fatalf("top level:\n got %q\nwant %q", got, want)
 	}
-	shop := children(find(t, tray, "shop · :5173, :5432"))
-	want = []string{"Stop all in shop (2)", "-", "Stop Vite · :5173", "Stop Docker Compose (1) · :5432", "-", "Open localhost:5173"}
+	shop := children(find(t, tray, "shop :5173, :5432"))
+	want = []string{"Stop all (2)", "-", "Stop Vite :5173", "Stop Docker Compose (1) :5432", "-", "Open localhost:5173"}
 	if got := labels(shop); !slices.Equal(got, want) {
 		t.Fatalf("project:\n got %q\nwant %q", got, want)
 	}
 	other := children(find(t, tray, "Other listeners (1)"))
-	if got := labels(other); !slices.Equal(got, []string{"Stop spotify · :57621"}) {
+	if got := labels(other); !slices.Equal(got, []string{"Stop spotify :57621"}) {
 		t.Fatalf("other listeners: %q", got)
 	}
 	if tray.projects != 2 {
@@ -135,10 +136,10 @@ func TestMenuGroupsByProject(t *testing.T) {
 func TestSmallMenusDropGroupActions(t *testing.T) {
 	tray := &Tray{}
 	tray.setServices([]monitor.Service{{Name: "Vite", Known: true, Project: "/w/shop"}})
-	if got := labels(tray.menu); !slices.Equal(got, []string{"1 project running", "-", "shop"}) {
+	if got := labels(tray.menu); !slices.Equal(got, []string{"shop"}) {
 		t.Fatalf("one project: %q", got)
 	}
-	if got := labels(children(tray.menu[2])); !slices.Equal(got, []string{"Stop Vite"}) {
+	if got := labels(children(tray.menu[0])); !slices.Equal(got, []string{"Stop Vite"}) {
 		t.Fatalf("one service: %q", got)
 	}
 	tray.setServices(nil)
@@ -156,11 +157,32 @@ func TestLongNamesAreCut(t *testing.T) {
 	}
 }
 
+func TestOnlyOtherListenersShowNoEmptyRow(t *testing.T) {
+	tray := &Tray{}
+	tray.setServices([]monitor.Service{{Name: "spotify", PID: 1}})
+	if got := labels(tray.menu); !slices.Equal(got, []string{"Other listeners (1)"}) {
+		t.Fatalf("got %q", got)
+	}
+}
+
+func TestWriteIcons(t *testing.T) {
+	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+	root, err := writeIcons()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, active := range []bool{false, true} {
+		if _, err := os.Stat(filepath.Join(root, "hicolor", "scalable", "status", iconName(active)+".svg")); err != nil {
+			t.Error(err)
+		}
+	}
+}
+
 func TestStandaloneContainersShareAGroup(t *testing.T) {
 	tray := &Tray{}
 	tray.setServices([]monitor.Service{{Name: "redis", Docker: true, ContainerID: "a"}, {Name: "mongo", Docker: true, ContainerID: "b"}})
 	containers := children(find(t, tray, "Containers"))
-	if got := labels(containers); !slices.Equal(got, []string{"Stop all in Containers (2)", "-", "Stop container redis", "Stop container mongo"}) {
+	if got := labels(containers); !slices.Equal(got, []string{"Stop all (2)", "-", "Stop container redis", "Stop container mongo"}) {
 		t.Fatalf("containers: %q", got)
 	}
 }
@@ -229,15 +251,15 @@ func TestMenuOverDBus(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := labels(children(menu)); !slices.Equal(got, []string{"2 projects running", "-", "a · :3000", "demo", "-", "Stop everything"}) {
+	if got := labels(children(menu)); !slices.Equal(got, []string{"a :3000", "demo", "-", "Stop everything"}) {
 		t.Fatalf("unexpected menu: %q revision %d", got, revision)
 	}
-	project := find(t, tray, "a · :3000")
+	project := find(t, tray, "a :3000")
 	err = conn.Object(tray.conn.Names()[0], menuPath).Call("com.canonical.dbusmenu.GetLayout", 0, project.ID, int32(1), []string{}).Store(&revision, &menu)
-	if err != nil || !slices.Equal(labels(children(menu)), []string{"Stop node · :3000", "-", "Open localhost:3000"}) {
+	if err != nil || !slices.Equal(labels(children(menu)), []string{"Stop node :3000", "-", "Open localhost:3000"}) {
 		t.Fatalf("project submenu: %#v %v", menu, err)
 	}
-	if len(find(t, tray, "a · :3000").Children) != 3 {
+	if len(find(t, tray, "a :3000").Children) != 3 {
 		t.Fatal("GetLayout changed the stored menu")
 	}
 	tray.Update(nil, nil)
@@ -308,7 +330,7 @@ func received(t *testing.T, called chan monitor.Service, n int) []monitor.Servic
 func TestClickStopsMappedService(t *testing.T) {
 	tray, called := stopRecorder()
 	tray.setServices(workload(time.Now()))
-	if err := tray.Event(find(t, tray, "Stop Django · :8000").ID, "clicked", dbus.Variant{}, 0); err != nil {
+	if err := tray.Event(find(t, tray, "Stop Django :8000").ID, "clicked", dbus.Variant{}, 0); err != nil {
 		t.Fatal(err)
 	}
 	if got := received(t, called, 1); got[0].PID != 43 {
@@ -324,7 +346,7 @@ func TestClickStopsMappedService(t *testing.T) {
 func TestStopAllInProjectStopsOnlyThatProject(t *testing.T) {
 	tray, called := stopRecorder()
 	tray.setServices(workload(time.Now()))
-	tray.Event(find(t, tray, "Stop all in shop (2)").ID, "clicked", dbus.Variant{}, 0)
+	tray.Event(find(t, tray, "Stop all (2)").ID, "clicked", dbus.Variant{}, 0)
 	for _, s := range received(t, called, 2) {
 		if s.Project != "/w/shop" {
 			t.Fatalf("stopped a service outside shop: %#v", s)
@@ -354,7 +376,7 @@ func TestStopFailureNotifies(t *testing.T) {
 		notify: func(summary, body string, _ []string) uint32 { notified <- summary + ": " + body; return 0 },
 	}
 	tray.setServices(workload(time.Now()))
-	tray.Event(find(t, tray, "Stop Django · :8000").ID, "clicked", dbus.Variant{}, 0)
+	tray.Event(find(t, tray, "Stop Django :8000").ID, "clicked", dbus.Variant{}, 0)
 	select {
 	case got := <-notified:
 		if got != "Couldn't stop Django: permission denied" {
@@ -402,7 +424,7 @@ func TestRescanKeepsOpenMenu(t *testing.T) {
 	tray := &Tray{}
 	now := time.Now()
 	tray.applyUpdate(workload(now), nil)
-	revision, django := tray.revision, find(t, tray, "Stop Django · :8000").ID
+	revision, django := tray.revision, find(t, tray, "Stop Django :8000").ID
 	if tray.applyUpdate(workload(now), nil) || tray.revision != revision {
 		t.Fatal("an unchanged rescan was announced")
 	}
@@ -410,7 +432,7 @@ func TestRescanKeepsOpenMenu(t *testing.T) {
 	if !tray.applyUpdate(services, nil) {
 		t.Fatal("a changed rescan was not announced")
 	}
-	if got := find(t, tray, "Stop Django · :8000").ID; got != django {
+	if got := find(t, tray, "Stop Django :8000").ID; got != django {
 		t.Fatalf("row that stayed changed ID: %d → %d", django, got)
 	}
 }
@@ -444,7 +466,7 @@ func TestEditorClosedNotifies(t *testing.T) {
 	scan(workload(time.Now()))
 	select {
 	case n := <-notes:
-		if n.summary != "Editor closed: shop is still running" || n.body != "Vite · :5173\nDocker Compose (1) · :5432" || !slices.Equal(n.actions, []string{"stop", "Stop all (2)"}) {
+		if n.summary != "Editor closed: shop is still running" || n.body != "Vite :5173\nDocker Compose (1) :5432" || !slices.Equal(n.actions, []string{"stop", "Stop all (2)"}) {
 			t.Fatalf("notification: %+v", n)
 		}
 	default:
@@ -490,7 +512,7 @@ func TestEditorClosedNotifiesForContainersLeftAlone(t *testing.T) {
 	scan([]monitor.Service{{Name: "trip", Docker: true, Members: db}})
 	select {
 	case got := <-notes:
-		if got != "Editor closed: trip is still running | Docker Compose (1) · :54322" {
+		if got != "Editor closed: trip is still running | Docker Compose (1) :54322" {
 			t.Fatal(got)
 		}
 	default:

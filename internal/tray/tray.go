@@ -2,6 +2,7 @@ package tray
 
 import (
 	"context"
+	"embed"
 	"errors"
 	"fmt"
 	"log"
@@ -25,9 +26,7 @@ const (
 	itemPath = dbus.ObjectPath("/StatusNotifierItem")
 	menuPath = dbus.ObjectPath("/MenuBar")
 
-	// The first two menu rows are fixed: a title, then a notice or the
-	// empty-state hint.
-	headerID = 1
+	emptyID  = 1
 	noticeID = 2
 
 	// firstActionID keeps generated row IDs away from the fixed ones above.
@@ -227,6 +226,10 @@ func New(ctx context.Context) (*Tray, error) {
 	t := &Tray{conn: conn, ctx: ctx, stop: monitor.Stop, open: openURL, refresh: make(chan struct{}, 1)}
 	t.notify = func(summary, body string, actions []string) uint32 { return notify(ctx, conn, summary, body, actions) }
 	t.setServices(nil)
+	themePath, err := writeIcons()
+	if err != nil {
+		log.Printf("write tray icons: %v", err)
+	}
 	fail := func(err error) (*Tray, error) { conn.Close(); return nil, err }
 	name := fmt.Sprintf("org.kde.StatusNotifierItem-%d-1", os.Getpid())
 	reply, err := conn.RequestName(name, dbus.NameFlagDoNotQueue)
@@ -245,8 +248,9 @@ func New(ctx context.Context) (*Tray, error) {
 	t.props, err = prop.Export(conn, itemPath, map[string]map[string]*prop.Prop{"org.kde.StatusNotifierItem": {
 		"Category": {Value: "ApplicationStatus", Emit: prop.EmitFalse}, "Id": {Value: "devlinger", Emit: prop.EmitFalse},
 		"Title": {Value: "DevLinger", Emit: prop.EmitTrue}, "Status": {Value: "Active", Emit: prop.EmitFalse},
-		"IconName": {Value: "", Emit: prop.EmitFalse}, "IconPixmap": {Value: trayIcon(false), Emit: prop.EmitFalse},
-		"Menu": {Value: menuPath, Emit: prop.EmitFalse}, "ItemIsMenu": {Value: true, Emit: prop.EmitFalse},
+		"IconName": {Value: iconName(false), Emit: prop.EmitFalse}, "IconThemePath": {Value: themePath, Emit: prop.EmitFalse},
+		"IconPixmap": {Value: trayIcon(false), Emit: prop.EmitFalse},
+		"Menu":       {Value: menuPath, Emit: prop.EmitFalse}, "ItemIsMenu": {Value: true, Emit: prop.EmitFalse},
 	}})
 	if err != nil {
 		return fail(err)
@@ -310,6 +314,43 @@ func New(ctx context.Context) (*Tray, error) {
 	return t, nil
 }
 
+//go:embed icons/*.svg
+var icons embed.FS
+
+func iconName(active bool) string {
+	if active {
+		return "devlinger-active-symbolic"
+	}
+	return "devlinger-idle-symbolic"
+}
+
+// Tray hosts load icons by name from a theme path, so they must be on disk.
+func writeIcons() (string, error) {
+	base := os.Getenv("XDG_RUNTIME_DIR")
+	if base == "" {
+		base = filepath.Join(os.TempDir(), "devlinger-"+strconv.Itoa(os.Getuid()))
+	}
+	root := filepath.Join(base, "devlinger", "icons")
+	dir := filepath.Join(root, "hicolor", "scalable", "status")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
+	entries, err := icons.ReadDir("icons")
+	if err != nil {
+		return "", err
+	}
+	for _, e := range entries {
+		data, err := icons.ReadFile("icons/" + e.Name())
+		if err != nil {
+			return "", err
+		}
+		if err := os.WriteFile(filepath.Join(dir, e.Name()), data, 0o600); err != nil {
+			return "", err
+		}
+	}
+	return root, nil
+}
+
 func trayIcon(active bool) []pixmap {
 	icon := make([]byte, 16*16*4)
 	for y := 0; y < 16; y++ {
@@ -346,7 +387,9 @@ func (t *Tray) Update(services []monitor.Service, scanErr error) {
 		return
 	}
 	t.props.SetMust("org.kde.StatusNotifierItem", "Title", "DevLinger — "+projectsTitle(projects))
-	t.props.SetMust("org.kde.StatusNotifierItem", "IconPixmap", trayIcon(scanErr != nil || projects > 0))
+	active := scanErr != nil || projects > 0
+	t.props.SetMust("org.kde.StatusNotifierItem", "IconName", iconName(active))
+	t.props.SetMust("org.kde.StatusNotifierItem", "IconPixmap", trayIcon(active))
 	t.conn.Emit(itemPath, "org.kde.StatusNotifierItem.NewIcon")
 	t.conn.Emit(itemPath, "org.kde.StatusNotifierItem.NewTitle")
 	t.conn.Emit(menuPath, "com.canonical.dbusmenu.LayoutUpdated", rev, int32(0))
@@ -455,7 +498,10 @@ func (t *Tray) setServices(services []monitor.Service) {
 	for _, g := range projects {
 		t.groups[g.key] = g
 	}
-	sections := [][]layout{{textRow(headerID, projectsTitle(len(projects)))}}
+	var sections [][]layout
+	if len(projects) == 0 && len(other.services) == 0 {
+		sections = append(sections, []layout{textRow(emptyID, projectsTitle(0))})
+	}
 	var menus []layout
 	for _, g := range projects {
 		menus = append(menus, t.groupMenu(g, true))
@@ -478,7 +524,7 @@ func (t *Tray) setServices(services []monitor.Service) {
 func (t *Tray) groupMenu(g group, project bool) layout {
 	var all, each, open []layout
 	if project && len(g.services) > 1 {
-		all = append(all, t.stopRow("stopall:"+g.key, fmt.Sprintf("Stop all in %s (%d)", g.title, len(g.services)), g.services))
+		all = append(all, t.stopRow("stopall:"+g.key, fmt.Sprintf("Stop all (%d)", len(g.services)), g.services))
 	}
 	var ports []uint16
 	for _, s := range g.services {
@@ -555,7 +601,7 @@ func joinParts(parts ...string) string {
 			kept = append(kept, part)
 		}
 	}
-	return strings.Join(kept, " · ")
+	return strings.Join(kept, " ")
 }
 
 func (t *Tray) join(sections [][]layout) []layout {
