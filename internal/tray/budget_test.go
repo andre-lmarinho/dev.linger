@@ -20,7 +20,7 @@ func TestLayoutBudget(t *testing.T) {
 			t.root()
 		}
 	})
-	const maxAllocs, maxBytes = 245, 15_500
+	const maxAllocs, maxBytes = 660, 42_600
 	if got := result.AllocsPerOp(); got > maxAllocs {
 		t.Fatalf("layout allocs/op %d exceeds budget %d", got, maxAllocs)
 	}

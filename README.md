@@ -46,15 +46,28 @@ go build -o devlinger .
 
 ## What it shows
 
-- Recognized local development servers, with their project and ports.
+- Local TCP listeners owned by your user, with recognized server names when available.
 - Running Docker containers, grouped by Compose project when applicable.
-- A tray menu that refreshes every 10 seconds.
+- A tray menu that refreshes every 10 seconds and each time it opens.
 
-Unknown listeners do not appear.
+## The menu
+
+Each project gets a submenu, named after the directory its development servers
+and Compose containers run in. A project lists one stop action per service,
+with its ports, then an action that opens each development server
+in your browser. Projects with more than one service also offer **Stop all in
+<project>**, and when more than one project is running, **Stop everything**
+asks for one more click before it stops them all.
+
+Unrecognized listeners appear under **Other listeners**, by process name. You
+can stop them one at a time; bulk stop actions never include them. Shared
+sockets and processes that DevLinger cannot read do not appear.
+
+If a stop fails, DevLinger shows a desktop notification with the reason.
 
 ## Detection and stopping
 
-DevLinger reads active TCP listeners from `/proc` and matches them to recognized processes owned by your user. It omits unknown commands, sockets shared by multiple processes, and processes it cannot read.
+DevLinger reads active TCP listeners from `/proc` and matches them to processes owned by your user. It names supported development servers and shows other processes by executable name. It omits sockets shared by multiple processes and processes it cannot read.
 
 Recognized commands include Next.js, Astro, Vite, Nuxt, Angular, NestJS, Remix, Storybook, Expo, Python HTTP Server, Django, Flask, Uvicorn, Gunicorn, and PHP's built-in server. See [`internal/monitor/catalog.go`](internal/monitor/catalog.go) for supported entrypoints and argument order.
 

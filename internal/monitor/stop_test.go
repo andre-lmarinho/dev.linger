@@ -2,7 +2,6 @@ package monitor
 
 import (
 	"context"
-	"fmt"
 	"net"
 	"net/http"
 	"os/exec"
@@ -72,7 +71,7 @@ func TestStopComposeRequestsGracefulStopForEveryContainer(t *testing.T) {
 	}
 	for _, want := range []string{"POST /containers/web/stop?t=-1", "POST /containers/db/stop?t=-1"} {
 		if !got[want] {
-			t.Fatal(fmt.Sprintf("missing request %q", want))
+			t.Fatalf("missing request %q", want)
 		}
 	}
 }

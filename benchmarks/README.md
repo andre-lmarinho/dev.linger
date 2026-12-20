@@ -26,7 +26,7 @@ Every measurement runs on the same synthetic input, created per run — the host
 - 2 Compose projects with 3 containers each
 - 2 independent containers
 
-`TestControlledWorkload` verifies the workload shape and its expected output (7 top-level services). `internal/tray`'s `layoutServices()` mirrors the same shape for the menu.
+`TestControlledWorkload` verifies the workload shape and its expected output (12 top-level services). `internal/tray`'s `layoutServices()` mirrors the same shape for the menu.
 
 ## Budgets
 
@@ -35,7 +35,7 @@ The budgets live in code, with margin for Go toolchain updates:
 | Budget | allocs/op | B/op |
 |---|---:|---:|
 | Discovery (full pipeline) | ≤ 15,200 | ≤ 1,400,000 |
-| Layout (menu update + render) | ≤ 245 | ≤ 15,500 |
+| Layout (menu update + render) | ≤ 660 | ≤ 42,600 |
 
 Observed values and verification instructions live in [baseline.md](baseline.md).
 

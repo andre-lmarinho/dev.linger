@@ -23,10 +23,12 @@ type Service struct {
 	Name, Project string
 	ContainerID   string
 	Docker        bool
-	PID           int
-	Endpoints     []Endpoint
-	Members       []Service
-	start         uint64
+	// Known is true for a process that matches the development server catalog.
+	Known     bool
+	PID       int
+	Endpoints []Endpoint
+	Members   []Service
+	start     uint64
 }
 
 type Endpoint struct {
@@ -48,6 +50,35 @@ func Scan(ctx context.Context) ([]Service, error) {
 	}
 	owners := processOwners("/proc", os.Getuid(), listeners)
 	return collect(listeners, owners, docker(ctx)), nil
+}
+
+// executableName names an unrecognized process. Chromium and Electron rewrite
+// their command line into one space-separated argument, so a lone argument
+// with spaces keeps only its first word, unless the whole argument is an
+// existing path such as "/opt/My App/app".
+func executableName(args []string) string {
+	if len(args) == 0 {
+		return ""
+	}
+	first := args[0]
+	if len(args) == 1 && strings.ContainsRune(first, ' ') {
+		if _, err := os.Stat(first); err != nil {
+			first = strings.Fields(first)[0]
+		}
+	}
+	return filepath.Base(first)
+}
+
+// Key identifies a service across scans: the same process or container keeps
+// its key, and a new process with a reused PID gets a different one.
+func (s Service) Key() string {
+	switch {
+	case s.Docker && len(s.Members) > 0:
+		return "compose:" + s.Name
+	case s.Docker:
+		return "container:" + s.ContainerID
+	}
+	return "pid:" + strconv.Itoa(s.PID) + ":" + strconv.FormatUint(s.start, 10)
 }
 
 func collect(listeners []listener, owners map[string]Service, containers []container) []Service {
@@ -97,7 +128,7 @@ func collect(listeners []listener, owners map[string]Service, containers []conta
 			if project != "" {
 				title = project
 			}
-			services = append(services, Service{Name: title, Docker: true})
+			services = append(services, Service{Name: title, Docker: true, Project: c.Labels["com.docker.compose.project.working_dir"]})
 		}
 		member := Service{Name: name, ContainerID: c.ID}
 		for _, p := range c.Ports {
@@ -274,8 +305,12 @@ func associateSockets(proc string, processes map[int]process, listeners []listen
 			}
 			if !initialized {
 				name, evidence, recognizedProcess := recognized(p, processes)
-				ok = recognizedProcess
-				service = Service{Name: name, PID: p.pid, Project: evidence.cwd, start: p.start}
+				if !recognizedProcess {
+					name = executableName(p.args)
+					evidence = p
+				}
+				ok = true
+				service = Service{Name: name, Known: recognizedProcess, PID: p.pid, Project: evidence.cwd, start: p.start}
 				if data, err := os.ReadFile(filepath.Join(base, "cgroup")); ok && err == nil {
 					service.ContainerID = dockerCgroupID(string(data))
 				}

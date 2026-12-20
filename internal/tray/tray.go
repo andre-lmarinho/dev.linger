@@ -6,8 +6,11 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -31,27 +34,41 @@ const (
 	firstActionID int32 = 1_000_000
 
 	watcherRetryDelay = 5 * time.Second
+
+	// stopSettleDelay gives stopped processes time to exit before the rescan.
+	stopSettleDelay = time.Second
+
+	// maxNameLen keeps an unexpectedly long process name from widening the menu.
+	maxNameLen = 40
 )
 
-// menuRow is one service entry in the menu, with the ID of its clickable row
-// and, when another row follows, the ID of the separator after it.
-type menuRow struct {
-	id      int32
-	sepID   int32 // 0 on the last row
-	service monitor.Service
+// action is what a clickable menu row does: stop services or open a URL.
+type action struct {
+	stop []monitor.Service
+	url  string
 }
 
 type Tray struct {
-	conn     *dbus.Conn
-	props    *prop.Properties
-	mu       sync.RWMutex
-	rows     []menuRow
-	nextID   int32
-	revision uint32
+	conn  *dbus.Conn
+	props *prop.Properties
+	mu    sync.RWMutex
+	// menu is the rendered top level; actions maps its clickable row IDs.
+	menu    []layout
+	actions map[int32]action
+	// ids keeps each row's ID while the row's key stays in the menu, so an
+	// open menu survives a rescan.
+	ids, previousIDs map[string]int32
+	projects         int
+	nextID           int32
+	revision         uint32
 	// notice explains why the last scan failed; empty when it succeeded.
 	notice string
 	ctx    context.Context
 	stop   func(context.Context, monitor.Service) error
+	open   func(url string) error
+	notify func(summary, body string)
+	// refresh asks the scan loop for an early scan; see Refresh.
+	refresh chan struct{}
 
 	// Lifecycle of the D-Bus watcher observer.
 	cancel    context.CancelFunc
@@ -211,7 +228,9 @@ func New(ctx context.Context) (*Tray, error) {
 	if err != nil {
 		return nil, err
 	}
-	t := &Tray{conn: conn, ctx: ctx, stop: monitor.Stop}
+	t := &Tray{conn: conn, ctx: ctx, stop: monitor.Stop, open: openURL, refresh: make(chan struct{}, 1)}
+	t.notify = func(summary, body string) { notify(ctx, conn, summary, body) }
+	t.setServices(nil)
 	fail := func(err error) (*Tray, error) { conn.Close(); return nil, err }
 	name := fmt.Sprintf("org.kde.StatusNotifierItem-%d-1", os.Getpid())
 	reply, err := conn.RequestName(name, dbus.NameFlagDoNotQueue)
@@ -306,47 +325,56 @@ func trayIcon(active bool) []pixmap {
 
 func (t *Tray) Update(services []monitor.Service, scanErr error) {
 	t.mu.Lock()
-	t.applyUpdate(services, scanErr)
-	count := len(t.rows)
+	changed := t.applyUpdate(services, scanErr)
+	projects := t.projects
 	rev := t.revision
 	t.mu.Unlock()
-	t.props.SetMust("org.kde.StatusNotifierItem", "Title", servicesTitle(count))
-	t.props.SetMust("org.kde.StatusNotifierItem", "IconPixmap", trayIcon(scanErr != nil || count > 0))
+	if !changed {
+		return
+	}
+	t.props.SetMust("org.kde.StatusNotifierItem", "Title", "DevLinger — "+projectsTitle(projects))
+	t.props.SetMust("org.kde.StatusNotifierItem", "IconPixmap", trayIcon(scanErr != nil || projects > 0))
 	t.conn.Emit(itemPath, "org.kde.StatusNotifierItem.NewIcon")
 	t.conn.Emit(itemPath, "org.kde.StatusNotifierItem.NewTitle")
 	t.conn.Emit(menuPath, "com.canonical.dbusmenu.LayoutUpdated", rev, int32(0))
 }
 
-func (t *Tray) applyUpdate(services []monitor.Service, scanErr error) {
-	t.setServices(services)
+// Refresh delivers a request for an early scan: the menu is opening, or a
+// stop action just finished.
+func (t *Tray) Refresh() <-chan struct{} { return t.refresh }
+
+func (t *Tray) requestRefresh() {
+	select {
+	case t.refresh <- struct{}{}:
+	default:
+	}
+}
+
+// applyUpdate renders the menu and reports whether it changed. An unchanged
+// menu is not announced: some trays close an open menu on every update.
+func (t *Tray) applyUpdate(services []monitor.Service, scanErr error) bool {
+	previous, notice := t.menu, t.notice
 	t.notice = ""
 	if scanErr != nil {
-		t.rows = nil
 		t.notice = "Unable to read listeners"
+		services = nil
+	}
+	t.setServices(services)
+	if t.revision > 0 && t.notice == notice && reflect.DeepEqual(previous, t.menu) {
+		return false
 	}
 	t.revision++
+	return true
 }
 
-func (t *Tray) setServices(services []monitor.Service) {
-	// nextID never resets: a D-Bus client may still hold a row ID from a
-	// previous menu, and reusing it would act on the wrong service.
-	if t.nextID == 0 {
-		t.nextID = firstActionID
+func projectsTitle(count int) string {
+	switch count {
+	case 0:
+		return "Nothing left running"
+	case 1:
+		return "1 project running"
 	}
-	t.rows = nil
-	for i, service := range services {
-		row := menuRow{id: t.nextID, service: service}
-		t.nextID++
-		if i < len(services)-1 {
-			row.sepID = t.nextID
-			t.nextID++
-		}
-		t.rows = append(t.rows, row)
-	}
-}
-
-func servicesTitle(count int) string {
-	return fmt.Sprintf("DevLinger — %d services", count)
+	return fmt.Sprintf("%d projects running", count)
 }
 
 func (t *Tray) Close() {
@@ -366,65 +394,235 @@ func (t *Tray) SecondaryActivate(int32, int32) *dbus.Error { return nil }
 func (t *Tray) ContextMenu(int32, int32) *dbus.Error       { return nil }
 func (t *Tray) Scroll(int32, string) *dbus.Error           { return nil }
 
-func (t *Tray) items() []layout {
-	items := []layout{{
-		ID:         headerID,
-		Properties: map[string]dbus.Variant{"label": dbus.MakeVariant(servicesTitle(len(t.rows))), "enabled": dbus.MakeVariant(false)},
-	}}
+// group is one submenu: a project and the services that belong to it.
+type group struct {
+	key, title string
+	services   []monitor.Service
+}
+
+// groupServices puts each service under its project. Development servers and
+// containers join the project directory they run in; Compose projects without
+// a directory and standalone containers get their own groups. Unrecognized
+// listeners go to other, which no "stop all" action ever includes.
+func groupServices(services []monitor.Service) (projects []group, other group) {
+	index := map[string]int{}
+	for _, s := range services {
+		var key, title string
+		switch {
+		case isProjectDir(s.Project) && (s.Known || s.Docker):
+			key, title = "dir:"+s.Project, filepath.Base(s.Project)
+		case s.Docker && len(s.Members) > 0:
+			key, title = "compose:"+s.Name, s.Name
+		case s.Docker:
+			key, title = "containers", "Containers"
+		case s.Known:
+			key, title = "known:"+s.Name, s.Name
+		default:
+			other.services = append(other.services, s)
+			continue
+		}
+		i, ok := index[key]
+		if !ok {
+			i = len(projects)
+			index[key] = i
+			projects = append(projects, group{key: key, title: title})
+		}
+		projects[i].services = append(projects[i].services, s)
+	}
+	sort.SliceStable(projects, func(i, j int) bool { return projects[i].title < projects[j].title })
+	other.key, other.title = "other", fmt.Sprintf("Other listeners (%d)", len(other.services))
+	return projects, other
+}
+
+// isProjectDir rejects directories that are not a project: a server started
+// from / or straight from the home directory.
+func isProjectDir(dir string) bool {
+	if dir == "" || dir == "/" {
+		return false
+	}
+	home, err := os.UserHomeDir()
+	return err != nil || filepath.Clean(dir) != filepath.Clean(home)
+}
+
+// setServices renders the menu. A row keeps its ID only while its key, such
+// as "stop this process", stays in the menu; a returning or new key gets a
+// fresh ID. A D-Bus client holding an old ID therefore acts on the same thing
+// or on nothing, never on another service.
+func (t *Tray) setServices(services []monitor.Service) {
+	t.actions = map[int32]action{}
+	t.previousIDs, t.ids = t.ids, map[string]int32{}
 	if t.notice != "" {
-		items = append(items, noticeRow(t.notice))
-	} else if len(t.rows) == 0 {
-		items = append(items, noticeRow("No recognized services found"))
+		t.projects = 0
+		t.menu = []layout{textRow(noticeID, t.notice)}
+		return
 	}
-	for _, row := range t.rows {
-		properties := serviceProperties(formatServiceName(row.service))
-		properties["icon-name"] = dbus.MakeVariant("process-stop")
-		properties["accessible-desc"] = dbus.MakeVariant("Stop " + formatServiceName(row.service))
-		items = append(items, layout{ID: row.id, Properties: properties, Children: []dbus.Variant{}})
-		if row.sepID != 0 {
-			items = append(items, layout{ID: row.sepID, Properties: map[string]dbus.Variant{"type": dbus.MakeVariant("separator")}, Children: []dbus.Variant{}})
+	projects, other := groupServices(services)
+	t.projects = len(projects)
+	sections := [][]layout{{textRow(headerID, projectsTitle(len(projects)))}}
+	var menus []layout
+	for _, g := range projects {
+		menus = append(menus, t.groupMenu(g, true))
+	}
+	sections = append(sections, menus)
+	if len(other.services) > 0 {
+		sections = append(sections, []layout{t.groupMenu(other, false)})
+	}
+	if len(projects) > 1 {
+		var all []monitor.Service
+		for _, g := range projects {
+			all = append(all, g.services...)
+		}
+		confirm := t.stopRow("everything:confirm", fmt.Sprintf("Stop %d services in %d projects", len(all), len(projects)), all)
+		sections = append(sections, []layout{t.submenu("everything", "Stop everything", []layout{confirm})})
+	}
+	t.menu = t.join(sections)
+}
+
+// groupMenu lists one group: stop the whole group first, then each service,
+// then the addresses that open in a browser.
+// Other listeners get neither: they are not dev servers, and their ports
+// would only crowd the top level.
+func (t *Tray) groupMenu(g group, project bool) layout {
+	var all, each, open []layout
+	if project && len(g.services) > 1 {
+		all = append(all, t.stopRow("stopall:"+g.key, fmt.Sprintf("Stop all in %s (%d)", g.title, len(g.services)), g.services))
+	}
+	var ports []uint16
+	for _, s := range g.services {
+		each = append(each, t.stopRow("stop:"+s.Key(), stopLabel(s), []monitor.Service{s}))
+		servicePorts := portsOf(s)
+		for _, port := range servicePorts {
+			if !slices.Contains(ports, port) {
+				ports = append(ports, port)
+			}
+		}
+		if s.Known && !s.Docker && len(servicePorts) > 0 {
+			address := "localhost:" + strconv.Itoa(int(servicePorts[0]))
+			open = append(open, t.openRow("open:"+s.Key(), "Open "+address, "http://"+address))
 		}
 	}
-	for i := range items {
-		if items[i].Children == nil {
-			items[i].Children = []dbus.Variant{}
+	title := g.title
+	if project {
+		title = joinParts(title, formatPorts(ports, 3))
+	}
+	return t.submenu("group:"+g.key, title, t.join([][]layout{all, each, open}))
+}
+
+func stopLabel(s monitor.Service) string {
+	name := s.Name
+	if len(name) > maxNameLen {
+		name = name[:maxNameLen] + "…"
+	}
+	kind := name
+	switch {
+	case s.Docker && len(s.Members) > 0:
+		kind = fmt.Sprintf("Docker Compose (%d)", len(s.Members))
+	case s.Docker:
+		kind = "container " + name
+	}
+	return "Stop " + joinParts(kind, formatPorts(portsOf(s), 0))
+}
+
+func portsOf(s monitor.Service) []uint16 {
+	var ports []uint16
+	add := func(endpoints []monitor.Endpoint) {
+		for _, e := range endpoints {
+			if !slices.Contains(ports, e.Port) {
+				ports = append(ports, e.Port)
+			}
 		}
+	}
+	add(s.Endpoints)
+	for _, m := range s.Members {
+		add(m.Endpoints)
+	}
+	return ports
+}
+
+// formatPorts writes ":3000, :8000", keeping the first max ports when max > 0.
+func formatPorts(ports []uint16, max int) string {
+	var b strings.Builder
+	for i, port := range ports {
+		if max > 0 && i == max {
+			b.WriteString(", …")
+			break
+		}
+		if i > 0 {
+			b.WriteString(", ")
+		}
+		b.WriteByte(':')
+		b.WriteString(strconv.Itoa(int(port)))
+	}
+	return b.String()
+}
+
+func joinParts(parts ...string) string {
+	kept := parts[:0]
+	for _, part := range parts {
+		if part != "" {
+			kept = append(kept, part)
+		}
+	}
+	return strings.Join(kept, " · ")
+}
+
+// join puts a separator between the non-empty sections.
+func (t *Tray) join(sections [][]layout) []layout {
+	var items []layout
+	for _, section := range sections {
+		if len(section) == 0 {
+			continue
+		}
+		if len(items) > 0 {
+			items = append(items, layout{ID: t.newID(fmt.Sprint("sep:", items[len(items)-1].ID)), Properties: map[string]dbus.Variant{"type": dbus.MakeVariant("separator")}, Children: []dbus.Variant{}})
+		}
+		items = append(items, section...)
 	}
 	return items
 }
 
-func noticeRow(text string) layout {
-	return layout{ID: noticeID, Properties: map[string]dbus.Variant{"label": dbus.MakeVariant(text), "enabled": dbus.MakeVariant(false)}}
+// newID returns the row ID for key: the previous render's ID when the key was
+// already there, otherwise a fresh one.
+func (t *Tray) newID(key string) int32 {
+	if id, ok := t.previousIDs[key]; ok {
+		t.ids[key] = id
+		return id
+	}
+	if t.nextID < firstActionID {
+		t.nextID = firstActionID
+	}
+	id := t.nextID
+	t.nextID++
+	t.ids[key] = id
+	return id
 }
 
-func serviceProperties(label string) map[string]dbus.Variant {
-	return map[string]dbus.Variant{
-		"label":   dbus.MakeVariant(label),
-		"enabled": dbus.MakeVariant(true),
-	}
+func textRow(id int32, label string) layout {
+	return layout{ID: id, Properties: map[string]dbus.Variant{"label": dbus.MakeVariant(label), "enabled": dbus.MakeVariant(false)}, Children: []dbus.Variant{}}
 }
 
-func formatServiceName(s monitor.Service) string {
-	var parts []string
-	if s.Project != "" {
-		parts = append(parts, filepath.Base(s.Project))
-	} else if s.Name != "" {
-		parts = append(parts, s.Name)
+func (t *Tray) submenu(key, label string, items []layout) layout {
+	children := make([]dbus.Variant, len(items))
+	for i, item := range items {
+		children[i] = dbus.MakeVariant(item)
 	}
-	if s.Docker {
-		parts = append(parts, "Docker")
-	}
-	var ports []string
-	for _, endpoint := range s.Endpoints {
-		port := strconv.Itoa(int(endpoint.Port))
-		if !slices.Contains(ports, port) {
-			ports = append(ports, port)
-		}
-	}
-	if len(ports) > 0 {
-		parts = append(parts, ":"+strings.Join(ports, ", :"))
-	}
-	return strings.Join(parts, " · ")
+	return layout{ID: t.newID(key), Properties: map[string]dbus.Variant{
+		"label": dbus.MakeVariant(label), "enabled": dbus.MakeVariant(true), "children-display": dbus.MakeVariant("submenu"),
+	}, Children: children}
+}
+
+func (t *Tray) stopRow(key, label string, services []monitor.Service) layout {
+	id := t.newID(key)
+	t.actions[id] = action{stop: services}
+	return layout{ID: id, Properties: map[string]dbus.Variant{
+		"label": dbus.MakeVariant(label), "enabled": dbus.MakeVariant(true), "icon-name": dbus.MakeVariant("process-stop"),
+	}, Children: []dbus.Variant{}}
+}
+
+func (t *Tray) openRow(key, label, url string) layout {
+	id := t.newID(key)
+	t.actions[id] = action{url: url}
+	return layout{ID: id, Properties: map[string]dbus.Variant{"label": dbus.MakeVariant(label), "enabled": dbus.MakeVariant(true)}, Children: []dbus.Variant{}}
 }
 
 func (t *Tray) GetLayout(parent int32, depth int32, properties []string) (uint32, layout, *dbus.Error) {
@@ -442,9 +640,9 @@ func (t *Tray) GetLayout(parent int32, depth int32, properties []string) (uint32
 }
 
 func (t *Tray) root() layout {
-	root := layout{ID: 0, Properties: map[string]dbus.Variant{"children-display": dbus.MakeVariant("submenu")}, Children: []dbus.Variant{}}
-	for _, item := range t.items() {
-		root.Children = append(root.Children, dbus.MakeVariant(item))
+	root := layout{ID: 0, Properties: map[string]dbus.Variant{"children-display": dbus.MakeVariant("submenu")}, Children: make([]dbus.Variant, len(t.menu))}
+	for i, item := range t.menu {
+		root.Children[i] = dbus.MakeVariant(item)
 	}
 	return root
 }
@@ -466,13 +664,16 @@ func limitDepth(item layout, depth int32) layout {
 		item.Children = []dbus.Variant{}
 		return item
 	}
+	// Copy: the children are shared with the stored menu.
+	children := make([]dbus.Variant, len(item.Children))
 	for i, child := range item.Children {
 		next := depth
 		if depth > 0 {
 			next--
 		}
-		item.Children[i] = dbus.MakeVariant(limitDepth(child.Value().(layout), next))
+		children[i] = dbus.MakeVariant(limitDepth(child.Value().(layout), next))
 	}
+	item.Children = children
 	return item
 }
 
@@ -508,33 +709,92 @@ func (t *Tray) Event(id int32, eventID string, _ dbus.Variant, _ uint32) *dbus.E
 		return nil
 	}
 	t.mu.RLock()
-	var service monitor.Service
-	found := false
-	for _, row := range t.rows {
-		if row.id == id {
-			service, found = row.service, true
-			break
-		}
-	}
-	stop, ctx := t.stop, t.ctx
+	a, found := t.actions[id]
+	ctx := t.ctx
 	t.mu.RUnlock()
 	if !found {
 		return nil
 	}
-	go func() {
-		if err := stop(ctx, service); err != nil {
-			log.Printf("stop %s: %v", formatServiceName(service), err)
-		}
-	}()
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if a.url != "" {
+		go func() {
+			if err := t.open(a.url); err != nil {
+				t.report("Couldn't open "+a.url, err)
+			}
+		}()
+		return nil
+	}
+	go t.stopServices(ctx, a.stop)
 	return nil
 }
+
+// stopServices stops every service at once, reports failures, then asks for
+// a scan so stopped services leave the menu without waiting for the next tick.
+func (t *Tray) stopServices(ctx context.Context, services []monitor.Service) {
+	var wg sync.WaitGroup
+	for _, service := range services {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := t.stop(ctx, service); err != nil {
+				t.report("Couldn't stop "+service.Name, err)
+			}
+		}()
+	}
+	wg.Wait()
+	select {
+	case <-ctx.Done():
+	case <-time.After(stopSettleDelay):
+		t.requestRefresh()
+	}
+}
+
+func (t *Tray) report(summary string, err error) {
+	log.Printf("%s: %v", summary, err)
+	if t.notify != nil {
+		t.notify(summary, err.Error())
+	}
+}
+
+func openURL(url string) error {
+	// Event already runs this in its own goroutine, so waiting is safe and
+	// lets a failure reach the notification.
+	return exec.Command("xdg-open", url).Run()
+}
+
+// notify shows a desktop notification. It is best effort: without a
+// notification server the failure is already in the log.
+func notify(ctx context.Context, conn *dbus.Conn, summary, body string) {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	call := conn.Object("org.freedesktop.Notifications", "/org/freedesktop/Notifications").CallWithContext(ctx,
+		"org.freedesktop.Notifications.Notify", 0,
+		"DevLinger", uint32(0), "dialog-warning", summary, body, []string{}, map[string]dbus.Variant{}, int32(-1))
+	if call.Err != nil {
+		log.Printf("notify: %v", call.Err)
+	}
+}
+
 func (t *Tray) EventGroup(events []event) ([]int32, *dbus.Error) {
 	for _, e := range events {
 		t.Event(e.ID, e.EventID, e.Data, e.Timestamp)
 	}
 	return []int32{}, nil
 }
-func (t *Tray) AboutToShow(int32) (bool, *dbus.Error) { return false, nil }
+
+// AboutToShow rescans when the menu opens, so it never shows a list up to one
+// scan interval old for long.
+func (t *Tray) AboutToShow(id int32) (bool, *dbus.Error) {
+	if id == 0 {
+		t.requestRefresh()
+	}
+	return false, nil
+}
 func (t *Tray) AboutToShowGroup(ids []int32) ([]int32, []int32, *dbus.Error) {
+	if slices.Contains(ids, 0) {
+		t.requestRefresh()
+	}
 	return []int32{}, []int32{}, nil
 }
