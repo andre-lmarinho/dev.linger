@@ -3,7 +3,6 @@ package tray
 import (
 	"fmt"
 	"path/filepath"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -26,22 +25,24 @@ type group struct {
 	services   []monitor.Service
 }
 
+// groupServices keeps unrecognized listeners apart from the projects, so that
+// no bulk stop reaches them.
 func groupServices(services []monitor.Service) (projects []group, other group) {
 	index := map[string]int{}
 	for _, s := range services {
 		var key, title string
 		switch {
-		case s.Project != "" && (s.Known || s.Docker):
-			key, title = "dir:"+s.Project, filepath.Base(s.Project)
-		case s.Docker && len(s.Members) > 0:
-			key, title = "compose:"+s.Name, s.Name
-		case s.Docker:
-			key, title = "containers", "Containers"
-		case s.Known:
-			key, title = "known:"+s.Name, s.Name
-		default:
+		case s.Kind == monitor.Listener:
 			other.services = append(other.services, s)
 			continue
+		case s.Project != "":
+			key, title = "dir:"+s.Project, filepath.Base(s.Project)
+		case s.Kind == monitor.Compose:
+			key, title = s.Key(), s.Name
+		case s.Kind == monitor.Container:
+			key, title = "containers", "Containers"
+		default:
+			key, title = "known:"+s.Name, s.Name
 		}
 		i, ok := index[key]
 		if !ok {
@@ -61,30 +62,13 @@ func stopLabel(s monitor.Service) string {
 	if runes := []rune(name); len(runes) > maxNameLen {
 		name = string(runes[:maxNameLen]) + "…"
 	}
-	kind := name
-	switch {
-	case s.Docker && len(s.Members) > 0:
-		kind = fmt.Sprintf("Docker Compose (%d)", len(s.Members))
-	case s.Docker:
-		kind = "container " + name
+	switch s.Kind {
+	case monitor.Compose:
+		name = fmt.Sprintf("Docker Compose (%d)", len(s.ContainerIDs))
+	case monitor.Container:
+		name = "container " + name
 	}
-	return "Stop " + joinParts(kind, formatPorts(portsOf(s), 0))
-}
-
-func portsOf(s monitor.Service) []uint16 {
-	var ports []uint16
-	add := func(endpoints []monitor.Endpoint) {
-		for _, e := range endpoints {
-			if !slices.Contains(ports, e.Port) {
-				ports = append(ports, e.Port)
-			}
-		}
-	}
-	add(s.Endpoints)
-	for _, m := range s.Members {
-		add(m.Endpoints)
-	}
-	return ports
+	return "Stop " + joinParts(name, formatPorts(s.Ports, 0))
 }
 
 func formatPorts(ports []uint16, max int) string {

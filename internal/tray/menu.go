@@ -67,14 +67,13 @@ func (t *Tray) groupMenu(g group, project bool) layout {
 	var ports []uint16
 	for _, s := range g.services {
 		each = append(each, t.stopRow("stop:"+s.Key(), stopLabel(s), []monitor.Service{s}))
-		servicePorts := portsOf(s)
-		for _, port := range servicePorts {
+		for _, port := range s.Ports {
 			if !slices.Contains(ports, port) {
 				ports = append(ports, port)
 			}
 		}
-		if s.Known && !s.Docker && len(servicePorts) > 0 {
-			address := "localhost:" + strconv.Itoa(int(servicePorts[0]))
+		if s.Kind == monitor.Server && len(s.Ports) > 0 {
+			address := "localhost:" + strconv.Itoa(int(s.Ports[0]))
 			open = append(open, t.openRow("open:"+s.Key(), "Open "+address, "http://"+address))
 		}
 	}

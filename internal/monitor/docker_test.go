@@ -2,88 +2,96 @@ package monitor
 
 import (
 	"context"
-	"fmt"
 	"net"
 	"net/http"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
 
-func TestDockerGroups(t *testing.T) {
-	a := container{ID: "a", Names: []string{"/web"}, Labels: map[string]string{"com.docker.compose.project": "demo"}}
-	b := container{ID: "b", Names: []string{"/db"}, Labels: map[string]string{"com.docker.compose.project": "demo"}}
-	c := container{ID: "c", Names: []string{"/independent"}}
-	a.Ports = append(a.Ports, struct {
-		IP         string `json:"IP"`
-		PublicPort uint16 `json:"PublicPort"`
-		Type       string `json:"Type"`
-	}{"127.0.0.1", 3000, "tcp"})
-	got := collect(nil, nil, []container{a, b, c})
-	if len(got) != 2 || got[0].Name != "demo" || len(got[0].Members) != 2 || got[0].Members[0].ContainerID != "a" || got[0].Members[0].Name != "web" || len(got[0].Members[0].Endpoints) != 1 || got[0].Members[1].ContainerID != "b" || got[0].Members[1].Name != "db" || got[1].ContainerID != "c" || got[1].Name != "independent" {
-		t.Fatalf("unexpected containers: %#v", got)
-	}
-	if got := collect(nil, nil, nil); len(got) != 0 {
-		t.Fatal(got)
-	}
-}
-
-func TestDockerCgroupDeduplication(t *testing.T) {
-	id := strings.Repeat("a", 64)
-	for _, line := range []string{"0::/system.slice/docker-" + id + ".scope", "1:name=systemd:/docker/" + id} {
-		if got := dockerCgroupID(line); got != id {
-			t.Fatalf("%q: %q", line, got)
-		}
-	}
-	if got := dockerCgroupID("0::/system.slice/docker-not-an-id.scope"); got != "" {
-		t.Fatal(got)
-	}
-	listeners := []listener{{"127.0.0.1", 3000, "a"}, {"127.0.0.1", 3000, "b"}}
-	owners := map[string]Service{"a": {PID: 1, Name: "Next.js", ContainerID: id}, "b": {PID: 2, Name: "Next.js"}}
-	got := collect(listeners, owners, []container{{ID: id, Names: []string{"/web"}}})
-	if len(got) != 2 || got[0].PID != 2 || got[1].Name != "web" {
-		t.Fatalf("unexpected services: %#v", got)
-	}
-}
-
-func TestDockerUnixSockets(t *testing.T) {
-	dir := t.TempDir()
-	socket := filepath.Join(dir, "docker.sock")
+// serveDocker answers on a Docker socket and returns its path.
+func serveDocker(t *testing.T, handler http.HandlerFunc) string {
+	t.Helper()
+	socket := filepath.Join(t.TempDir(), "docker.sock")
 	listener, err := net.Listen("unix", socket)
 	if err != nil {
 		t.Fatal(err)
 	}
-	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != "GET" {
-			http.Error(w, "unexpected request", http.StatusNotFound)
-			return
-		}
-		switch r.URL.Path {
-		case "/containers/json":
-			fmt.Fprint(w, `[{"Id":"abc","Names":["/web"],"Labels":{"com.docker.compose.project":"demo"},"Ports":[{"IP":"127.0.0.1","PublicPort":3000,"Type":"tcp"}]}]`)
-		default:
-			http.Error(w, "unexpected request", http.StatusNotFound)
-		}
-	})}
+	server := &http.Server{Handler: handler}
 	go server.Serve(listener)
 	t.Cleanup(func() { server.Close() })
+	return socket
+}
+
+func TestContainersGroupByComposeProject(t *testing.T) {
+	socket := serveDocker(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/containers/json" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Write([]byte(`[
+			{"Id":"a","Names":["/web"],"Labels":{"com.docker.compose.project":"demo","com.docker.compose.project.working_dir":"/w/demo"},"Ports":[
+				{"IP":"0.0.0.0","PublicPort":3000,"Type":"tcp"},{"IP":"::","PublicPort":3000,"Type":"tcp"},{"PublicPort":53,"Type":"udp"},{"PrivatePort":80,"Type":"tcp"}]},
+			{"Id":"b","Names":["/db"],"Labels":{"com.docker.compose.project":"demo"},"Ports":[{"PublicPort":5432,"Type":"tcp"}]},
+			{"Id":"c","Names":["/independent"]},
+			{"Id":"0123456789abcdef"}]`))
+	})
 	t.Setenv("DOCKER_HOST", "unix://"+socket)
-	if got := docker(context.Background()); len(got) != 1 || got[0].ID != "abc" || len(got[0].Ports) != 1 {
-		t.Fatalf("DOCKER_HOST: %#v", got)
+	containers, err := listContainers(context.Background())
+	if err != nil {
+		t.Fatal(err)
 	}
-	t.Setenv("DOCKER_HOST", "")
-	t.Setenv("XDG_RUNTIME_DIR", dir)
-	if got := docker(context.Background()); len(got) != 1 || got[0].ID != "abc" {
-		t.Fatalf("rootless: %#v", got)
+	got := mustScan(t, newProc(t), containers)
+	want := []Service{
+		{Name: "0123456789ab", Kind: Container, ContainerIDs: []string{"0123456789abcdef"}},
+		{Name: "demo", Kind: Compose, Project: "/w/demo", Ports: []uint16{3000, 5432}, ContainerIDs: []string{"a", "b"}},
+		{Name: "independent", Kind: Container, ContainerIDs: []string{"c"}},
 	}
-	t.Setenv("DOCKER_HOST", "tcp://127.0.0.1:2375")
-	if got := docker(context.Background()); len(got) != 0 {
-		t.Fatalf("remote host accepted: %#v", got)
+	if !slices.EqualFunc(got, want, func(a, b Service) bool {
+		return a.Name == b.Name && a.Kind == b.Kind && a.Project == b.Project && slices.Equal(a.Ports, b.Ports) && slices.Equal(a.ContainerIDs, b.ContainerIDs)
+	}) {
+		t.Fatalf("got  %+v\nwant %+v", got, want)
 	}
 }
 
-func TestDockerUnavailable(t *testing.T) {
-	if got := dockerAt(context.Background(), filepath.Join(t.TempDir(), "missing.sock")); len(got) != 0 {
-		t.Fatal(got)
+func TestDockerSocketSelection(t *testing.T) {
+	socket := serveDocker(t, func(w http.ResponseWriter, r *http.Request) { w.Write([]byte(`[{"Id":"a"}]`)) })
+	for _, tc := range []struct {
+		name, host, runtime string
+		reached             bool
+	}{
+		{"DOCKER_HOST", "unix://" + socket, "", true},
+		{"rootless", "", filepath.Dir(socket), true},
+		{"remote host", "tcp://127.0.0.1:2375", filepath.Dir(socket), false},
+		{"missing socket", "unix://" + socket + ".missing", filepath.Dir(socket), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("DOCKER_HOST", tc.host)
+			t.Setenv("XDG_RUNTIME_DIR", tc.runtime)
+			containers, err := listContainers(context.Background())
+			if (err == nil) != tc.reached || (len(containers) == 1) != tc.reached {
+				t.Fatalf("got %v, %v", containers, err)
+			}
+		})
+	}
+}
+
+func TestContainerProcessesAreNotListedTwice(t *testing.T) {
+	id := strings.Repeat("a", 64)
+	for cgroup, contained := range map[string]bool{
+		"0::/system.slice/docker-" + id + ".scope": true,
+		"1:name=systemd:/docker/" + id:             true,
+		"0::/user.slice/x\n1:name=y:/docker/" + id: true,
+		"0::/system.slice/docker-not-an-id.scope":  false,
+	} {
+		proc := newProc(t)
+		proc.listen("tcp", 3000)
+		proc.process(42, 1, 7, "/project", nextDev, 5000)
+		proc.write("42/cgroup", cgroup+"\n")
+		got := mustScan(t, proc, []container{{ID: id, Names: []string{"/web"}}})
+		if (len(got) == 1) != contained {
+			t.Errorf("%q: got %+v", cgroup, got)
+		}
 	}
 }

@@ -1,9 +1,6 @@
 package monitor
 
-import (
-	"os"
-	"testing"
-)
+import "testing"
 
 // TestDiscoveryBudget is the checked-in performance baseline. It counts only
 // hardware-independent work, so it produces the same result on any machine:
@@ -15,23 +12,13 @@ func TestDiscoveryBudget(t *testing.T) {
 	if raceDetector {
 		t.Skip("allocation budgets are not meaningful under the race detector")
 	}
-	root := controlledProc(t)
-	containers := controlledContainers()
-	var benchErr error
+	proc, containers := controlledProc(t), controlledContainers()
 	result := testing.Benchmark(func(b *testing.B) {
 		b.ReportAllocs()
 		for i := 0; i < b.N; i++ {
-			listeners, err := readListeners(root)
-			if err != nil {
-				benchErr = err
-				return
-			}
-			collect(listeners, processOwners(root, os.Getuid(), listeners), containers)
+			mustScan(t, proc, containers)
 		}
 	})
-	if benchErr != nil {
-		t.Fatal(benchErr)
-	}
 	const maxAllocs, maxBytes = 15_200, 1_400_000
 	if got := result.AllocsPerOp(); got > maxAllocs {
 		t.Fatalf("discovery allocs/op %d exceeds budget %d", got, maxAllocs)

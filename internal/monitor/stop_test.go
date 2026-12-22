@@ -2,10 +2,11 @@ package monitor
 
 import (
 	"context"
-	"net"
 	"net/http"
 	"os/exec"
-	"path/filepath"
+	"slices"
+	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -15,63 +16,54 @@ func TestStopProcessChecksIdentityAndSendsTerm(t *testing.T) {
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() {
-		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
-	})
-	start, err := processStart(cmd.Process.Pid)
+	exited := make(chan struct{})
+	go func() { cmd.Wait(); close(exited) }()
+	t.Cleanup(func() { cmd.Process.Kill(); <-exited })
+	_, start, err := readStat(procRoot, cmd.Process.Pid)
 	if err != nil {
 		t.Fatal(err)
 	}
-	service := Service{PID: cmd.Process.Pid, start: start + 1}
-	if err := Stop(context.Background(), service); err == nil {
+	if err := Stop(context.Background(), Service{PID: cmd.Process.Pid, start: start + 1}); err == nil {
 		t.Fatal("accepted mismatched process identity")
 	}
-	service.start = start
-	if err := Stop(context.Background(), service); err != nil {
+	if err := Stop(context.Background(), Service{PID: cmd.Process.Pid, start: start}); err != nil {
 		t.Fatal(err)
 	}
-	done := make(chan error, 1)
-	go func() { done <- cmd.Wait() }()
 	select {
-	case <-done:
+	case <-exited:
 	case <-time.After(time.Second):
-		t.Fatal("process did not receive SIGTERM")
+		t.Fatal("process did not exit")
+	}
+	if got := cmd.ProcessState.Sys().(syscall.WaitStatus).Signal(); got != syscall.SIGTERM {
+		t.Fatalf("process exited by %v, want SIGTERM", got)
 	}
 }
 
-func TestStopComposeRequestsGracefulStopForEveryContainer(t *testing.T) {
-	dir := t.TempDir()
-	socket := filepath.Join(dir, "docker.sock")
-	listener, err := net.Listen("unix", socket)
-	if err != nil {
-		t.Fatal(err)
-	}
-	requests := make(chan string, 2)
-	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+func TestStopWaitsForEveryContainerWithoutKilling(t *testing.T) {
+	requests := make(chan string, 3)
+	socket := serveDocker(t, func(w http.ResponseWriter, r *http.Request) {
 		requests <- r.Method + " " + r.URL.RequestURI()
+		if strings.Contains(r.URL.Path, "broken") {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
 		w.WriteHeader(http.StatusNoContent)
-	})}
-	go server.Serve(listener)
-	t.Cleanup(func() { server.Close() })
+	})
 	t.Setenv("DOCKER_HOST", "unix://"+socket)
-
-	service := Service{Docker: true, Members: []Service{{ContainerID: "web"}, {ContainerID: "db"}}}
-	if err := Stop(context.Background(), service); err != nil {
-		t.Fatal(err)
+	err := Stop(context.Background(), Service{Kind: Compose, ContainerIDs: []string{"web", "broken", "db"}})
+	if err == nil || !strings.Contains(err.Error(), "stop container broken") || strings.Contains(err.Error(), "web") {
+		t.Errorf("the error must name only the container that failed: %v", err)
 	}
-	got := map[string]bool{}
-	for range 2 {
-		select {
-		case request := <-requests:
-			got[request] = true
-		default:
-			t.Fatal("missing stop request")
+	close(requests)
+	got := slices.Sorted(func(yield func(string) bool) {
+		for r := range requests {
+			if !yield(r) {
+				return
+			}
 		}
-	}
-	for _, want := range []string{"POST /containers/web/stop?t=-1", "POST /containers/db/stop?t=-1"} {
-		if !got[want] {
-			t.Fatalf("missing request %q", want)
-		}
+	})
+	want := []string{"POST /containers/broken/stop?t=-1", "POST /containers/db/stop?t=-1", "POST /containers/web/stop?t=-1"}
+	if !slices.Equal(got, want) {
+		t.Errorf("got %q, want %q", got, want)
 	}
 }

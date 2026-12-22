@@ -105,10 +105,10 @@ func find(t *testing.T, tray *Tray, label string) layout {
 
 func workload() []monitor.Service {
 	return []monitor.Service{
-		{Name: "Vite", Known: true, PID: 42, Project: "/w/shop", Endpoints: []monitor.Endpoint{{Address: "127.0.0.1", Port: 5173}, {Address: "::1", Port: 5173}}},
-		{Name: "shop", Docker: true, Project: "/w/shop", Members: []monitor.Service{{Name: "db", Endpoints: []monitor.Endpoint{{Address: "0.0.0.0", Port: 5432}}}}},
-		{Name: "Django", Known: true, PID: 43, Project: "/w/api", Endpoints: []monitor.Endpoint{{Address: "127.0.0.1", Port: 8000}}},
-		{Name: "spotify", PID: 44, Project: "/home/u", Endpoints: []monitor.Endpoint{{Address: "0.0.0.0", Port: 57621}}},
+		{Name: "Vite", Kind: monitor.Server, PID: 42, Project: "/w/shop", Ports: []uint16{5173}},
+		{Name: "shop", Kind: monitor.Compose, Project: "/w/shop", ContainerIDs: []string{"db"}, Ports: []uint16{5432}},
+		{Name: "Django", Kind: monitor.Server, PID: 43, Project: "/w/api", Ports: []uint16{8000}},
+		{Name: "spotify", PID: 44, Project: "/home/u", Ports: []uint16{57621}},
 	}
 }
 
@@ -135,7 +135,7 @@ func TestMenuGroupsByProject(t *testing.T) {
 
 func TestSmallMenusDropGroupActions(t *testing.T) {
 	tray := &Tray{}
-	tray.setServices([]monitor.Service{{Name: "Vite", Known: true, Project: "/w/shop"}})
+	tray.setServices([]monitor.Service{{Name: "Vite", Kind: monitor.Server, Project: "/w/shop"}})
 	if got := labels(tray.menu); !slices.Equal(got, []string{"shop"}) {
 		t.Fatalf("one project: %q", got)
 	}
@@ -157,7 +157,7 @@ func TestLongNamesAreCutBetweenCharacters(t *testing.T) {
 
 func TestLongNamesAreCut(t *testing.T) {
 	long := strings.Repeat("x", 60)
-	for _, s := range []monitor.Service{{Name: long, PID: 1}, {Name: long, Docker: true, ContainerID: "c"}} {
+	for _, s := range []monitor.Service{{Name: long, PID: 1}, {Name: long, Kind: monitor.Container, ContainerIDs: []string{"c"}}} {
 		if got := stopLabel(s); len(got) > len("Stop container ")+maxNameLen+len("…") {
 			t.Errorf("label not cut: %q", got)
 		}
@@ -191,7 +191,7 @@ func TestWriteIcons(t *testing.T) {
 
 func TestStandaloneContainersShareAGroup(t *testing.T) {
 	tray := &Tray{}
-	tray.setServices([]monitor.Service{{Name: "redis", Docker: true, ContainerID: "a"}, {Name: "mongo", Docker: true, ContainerID: "b"}})
+	tray.setServices([]monitor.Service{{Name: "redis", Kind: monitor.Container, ContainerIDs: []string{"a"}}, {Name: "mongo", Kind: monitor.Container, ContainerIDs: []string{"b"}}})
 	containers := children(find(t, tray, "Containers"))
 	if got := labels(containers); !slices.Equal(got, []string{"Stop all (2)", "-", "Stop container redis", "Stop container mongo"}) {
 		t.Fatalf("containers: %q", got)
@@ -252,7 +252,7 @@ func TestMenuOverDBus(t *testing.T) {
 	if got := icon()[0].Data; got[(7*16+7)*4] != 160 {
 		t.Fatal("initial icon is not dimmed")
 	}
-	tray.Update([]monitor.Service{{Name: "node", Known: true, Project: "/w/a", Endpoints: []monitor.Endpoint{{Address: "127.0.0.1", Port: 3000}}}, {Name: "demo", Docker: true, Members: []monitor.Service{{Name: "web"}}}}, nil)
+	tray.Update([]monitor.Service{{Name: "node", Kind: monitor.Server, Project: "/w/a", Ports: []uint16{3000}}, {Name: "demo", Kind: monitor.Compose, ContainerIDs: []string{"web"}}}, nil)
 	if got := icon()[0].Data; got[(7*16+7)*4] != 255 {
 		t.Fatal("active icon is not bright")
 	}
@@ -323,7 +323,7 @@ func TestNamesThatAreNotUTF8OverDBus(t *testing.T) {
 	}
 	defer tray.Close()
 
-	service := monitor.Service{Name: "caf\xe9", Known: true, PID: 1, Project: "/w/loj\xe3", EditorOpen: true}
+	service := monitor.Service{Name: "caf\xe9", Kind: monitor.Server, PID: 1, Project: "/w/loj\xe3", EditorOpen: true}
 	tray.Update([]monitor.Service{service}, nil)
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
@@ -354,7 +354,7 @@ func TestMenuHasNoQuitNoAutostart(t *testing.T) {
 		"empty": nil,
 		"services": {
 			{Name: "Vite"},
-			{Name: "demo", Docker: true, Members: []monitor.Service{{Name: "web"}}},
+			{Name: "demo", Kind: monitor.Compose, ContainerIDs: []string{"web"}},
 		},
 	}
 	for name, services := range cases {
@@ -550,7 +550,7 @@ func TestEditorClosedNotifies(t *testing.T) {
 	default:
 		t.Fatal("editor closing was not notified")
 	}
-	later := append(workload(), monitor.Service{Name: "Astro", Known: true, PID: 99, Project: "/w/shop"})
+	later := append(workload(), monitor.Service{Name: "Astro", Kind: monitor.Server, PID: 99, Project: "/w/shop"})
 	scan(later)
 	select {
 	case n := <-notes:
@@ -576,7 +576,6 @@ func TestEditorClosedNotifiesForContainersLeftAlone(t *testing.T) {
 	tray := &Tray{}
 	notes := make(chan string, 2)
 	tray.notify = func(summary, body string, _ []string) uint32 { notes <- summary + " | " + body; return 1 }
-	db := []monitor.Service{{Name: "db", Endpoints: []monitor.Endpoint{{Address: "0.0.0.0", Port: 54322}}}}
 	scan := func(services []monitor.Service) {
 		tray.applyUpdate(services, nil)
 		for _, g := range tray.editorsClosed() {
@@ -584,10 +583,10 @@ func TestEditorClosedNotifiesForContainersLeftAlone(t *testing.T) {
 		}
 	}
 	scan([]monitor.Service{
-		{Name: "Next.js", Known: true, PID: 1, Project: "/w/trip", EditorOpen: true},
-		{Name: "trip", Docker: true, Project: "/w/trip", EditorOpen: true, Members: db},
+		{Name: "Next.js", Kind: monitor.Server, PID: 1, Project: "/w/trip", EditorOpen: true},
+		{Name: "trip", Kind: monitor.Compose, Project: "/w/trip", EditorOpen: true, ContainerIDs: []string{"db"}, Ports: []uint16{54322}},
 	})
-	scan([]monitor.Service{{Name: "trip", Docker: true, Members: db}})
+	scan([]monitor.Service{{Name: "trip", Kind: monitor.Compose, ContainerIDs: []string{"db"}, Ports: []uint16{54322}}})
 	select {
 	case got := <-notes:
 		if got != "Editor closed: trip is still running | Docker Compose (1) :54322" {
@@ -603,8 +602,8 @@ func TestSameNamedProjectsDoNotRepeatNotifications(t *testing.T) {
 	notes := 0
 	tray.notify = func(string, string, []string) uint32 { notes++; return 0 }
 	services := []monitor.Service{
-		{Name: "Vite", Known: true, PID: 1, Project: "/a/app", EditorOpen: true},
-		{Name: "Vite", Known: true, PID: 2, Project: "/b/app"},
+		{Name: "Vite", Kind: monitor.Server, PID: 1, Project: "/a/app", EditorOpen: true},
+		{Name: "Vite", Kind: monitor.Server, PID: 2, Project: "/b/app"},
 	}
 	for range 3 {
 		tray.applyUpdate(services, nil)
@@ -623,8 +622,8 @@ func TestEditorClosedNotifiesOnlyItsOwnProject(t *testing.T) {
 	tray.notify = func(summary, _ string, _ []string) uint32 { notified = append(notified, summary); return 0 }
 	scan := func(aOpen bool) {
 		tray.applyUpdate([]monitor.Service{
-			{Name: "Vite", Known: true, PID: 1, Project: "/a/app", EditorOpen: aOpen},
-			{Name: "Vite", Known: true, PID: 2, Project: "/b/app"},
+			{Name: "Vite", Kind: monitor.Server, PID: 1, Project: "/a/app", EditorOpen: aOpen},
+			{Name: "Vite", Kind: monitor.Server, PID: 2, Project: "/b/app"},
 		}, nil)
 		for _, g := range tray.editorsClosed() {
 			tray.notifyClosed(g)
@@ -651,9 +650,9 @@ func TestClosedNotificationForgetsItsProject(t *testing.T) {
 
 func TestStaleActionDoesNotStopAnotherService(t *testing.T) {
 	tray, called := stopRecorder()
-	tray.setServices([]monitor.Service{{Name: "old", Known: true, PID: 1}})
+	tray.setServices([]monitor.Service{{Name: "old", Kind: monitor.Server, PID: 1}})
 	staleID := find(t, tray, "Stop old").ID
-	tray.setServices([]monitor.Service{{Name: "new", Known: true, PID: 2}})
+	tray.setServices([]monitor.Service{{Name: "new", Kind: monitor.Server, PID: 2}})
 
 	tray.Event(staleID, "clicked", dbus.Variant{}, 0)
 	received(t, called, 0)
