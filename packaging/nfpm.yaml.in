@@ -1,0 +1,15 @@
+name: devlinger
+arch: amd64
+platform: linux
+version: @VERSION@
+version_schema: semver
+
+maintainer: @MAINTAINER@
+description: @SUMMARY@
+homepage: @REPO_URL@
+license: MIT
+
+contents:
+  - src: package-root/
+    dst: /
+    type: tree

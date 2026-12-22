@@ -3,35 +3,34 @@
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 
-mode="${1:?Usage: $0 system|appdir DESTDIR BINARY}"
-dest="${2:?Usage: $0 system|appdir DESTDIR BINARY}"
-binary="${3:?Usage: $0 system|appdir DESTDIR BINARY}"
+usage="Usage: $0 system|appdir DESTDIR BINARY"
+layout="${1:?$usage}"
+dest="${2:?$usage}"
+binary="${3:?$usage}"
 
-if [[ "$mode" != system && "$mode" != appdir ]]; then
-  echo "Unknown install layout: $mode" >&2
-  exit 1
-fi
-if [[ ! -f "$binary" ]]; then
-  echo "Binary not found: $binary" >&2
-  exit 1
-fi
+case "$layout" in
+  system) exec=/usr/bin/devlinger ;;
+  appdir) exec=devlinger ;; # an AppImage must not depend on /usr/bin
+  *) echo "$usage" >&2; exit 1 ;;
+esac
+
+desktop="usr/share/applications/$APPID.desktop"
+metainfo="usr/share/metainfo/$APPID.metainfo.xml"
+icon="usr/share/icons/hicolor/scalable/apps/$APPID.svg"
 
 rm -rf "$dest"
-mkdir -p "$dest/usr/bin" "$dest/usr/share/licenses/devlinger"
-install -m 755 "$binary" "$dest/usr/bin/devlinger"
-install -m 644 "$root/LICENSE" "$dest/usr/share/licenses/devlinger/LICENSE"
+install -Dm 755 "$binary" "$dest/usr/bin/devlinger"
+install -Dm 644 "$root/LICENSE" "$dest/usr/share/licenses/devlinger/LICENSE"
+install -Dm 644 "$root/packaging/linux/devlinger.svg" "$dest/$icon"
+install -d "$dest/usr/share/applications" "$dest/usr/share/metainfo"
+expand packaging/linux/devlinger.desktop.in "EXEC=$exec" > "$dest/$desktop"
+expand packaging/linux/devlinger.metainfo.xml.in > "$dest/$metainfo"
+chmod 644 "$dest/$desktop" "$dest/$metainfo"
 
-if [[ "$mode" == system ]]; then
-  "$root/scripts/expand-assets.sh" --autostart "$dest"
-  exit
+if [[ "$layout" == system ]]; then
+  install -Dm 644 "$dest/$desktop" "$dest/etc/xdg/autostart/$APPID.desktop"
+else
+  ln -s usr/bin/devlinger "$dest/AppRun"
+  ln -s "$desktop" "$dest/$APPID.desktop"
+  ln -s "$icon" "$dest/$APPID.svg"
 fi
-
-"$root/scripts/expand-assets.sh" "$dest"
-
-# AppImage launches from its own root and must not depend on /usr/bin.
-sed -i 's|^Exec=/usr/bin/devlinger$|Exec=devlinger|' \
-  "$dest/usr/share/applications/$APPID.desktop"
-
-ln -s "usr/bin/devlinger" "$dest/AppRun"
-ln -s "usr/share/applications/$APPID.desktop" "$dest/$APPID.desktop"
-ln -s "usr/share/icons/hicolor/scalable/apps/$APPID.svg" "$dest/$APPID.svg"

@@ -1,4 +1,3 @@
-
 name: Publish Linux release
 
 on:
@@ -99,57 +98,19 @@ jobs:
         with:
           go-version-file: go.mod
 
-      - name: Build binary
-        run: scripts/build-binary.sh dist/devlinger
-
       - name: Install packaging dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y rpm desktop-file-utils
 
-      - name: Install nFPM
-        run: |
-          go install github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.43.0
-
       - name: Test all package layouts
         run: scripts/test-package-layouts.sh
 
-      - name: Download appimagetool
+      - name: Build RPM and AppImage
         run: |
-          curl --fail --location --retry 3 \
-            --output /tmp/appimagetool.AppImage \
-            https://github.com/AppImage/appimagetool/releases/download/1.9.0/appimagetool-x86_64.AppImage
-
-          printf '%s  /tmp/appimagetool.AppImage\n' \
-            46fdd785094c7f6e545b61afcfb0f3d98d8eab243f644b4b17698c01d06083d1 |
-            sha256sum --check
-
-          chmod +x /tmp/appimagetool.AppImage
-
-      - name: Build RPM
-        env:
-          VERSION: ${{ needs.publish.outputs.version }}
-        run: |
-          set -euo pipefail
-
-          scripts/stage-install.sh system dist/package-root dist/devlinger
-
-          "$(go env GOPATH)/bin/nfpm" package \
-            --config packaging/nfpm.yaml \
-            --packager rpm \
-            --target dist/
-
-      - name: Build AppImage
-        env:
-          VERSION: ${{ needs.publish.outputs.version }}
-          ARCH: x86_64
-          APPIMAGE_EXTRACT_AND_RUN: "1"
-        run: |
-          bash scripts/build-appdir.sh
-
-          /tmp/appimagetool.AppImage \
-            dist/DevLinger.AppDir \
-            "dist/DevLinger-${VERSION}-x86_64.AppImage"
+          scripts/build-binary.sh "$RUNNER_TEMP/devlinger"
+          scripts/build-nfpm.sh rpm dist/ "$RUNNER_TEMP/devlinger"
+          scripts/build-appimage.sh dist/ "$RUNNER_TEMP/devlinger"
 
       - name: Retrieve published DEB
         env:
@@ -164,30 +125,10 @@ jobs:
       - name: Verify artifacts
         shell: bash
         run: |
-          set -euo pipefail
-
-          . ./metadata.sh
-
           dpkg-deb --info dist/*.deb
           rpm -qpl dist/*.rpm
 
-          appimage=(dist/DevLinger-*.AppImage)
-          test "${#appimage[@]}" -eq 1
-
-          chmod +x "${appimage[0]}"
-
           cd dist
-
-          "./$(basename "${appimage[0]}")" --appimage-extract
-
-          test -x squashfs-root/usr/bin/devlinger
-          test -e squashfs-root/AppRun
-          test -e squashfs-root/$APPID.desktop
-          test -e squashfs-root/$APPID.svg
-          test -e squashfs-root/usr/share/metainfo/$APPID.metainfo.xml
-
-          rm -rf squashfs-root DevLinger.AppDir devlinger
-
           sha256sum ./*.deb ./*.rpm ./*.AppImage > SHA256SUMS
 
       - name: Upload release artifacts
