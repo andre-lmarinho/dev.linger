@@ -2,90 +2,89 @@ package tray
 
 import (
 	"context"
-	"fmt"
 	"log"
-	"strings"
+	"sync"
 	"time"
 
-	"github.com/devlinger/devlinger/internal/monitor"
 	"github.com/godbus/dbus/v5"
 )
 
-func (t *Tray) report(summary string, err error) {
+const (
+	notificationsInterface = "org.freedesktop.Notifications"
+	notificationsPath      = dbus.ObjectPath("/org/freedesktop/Notifications")
+
+	offerAction = "stop"
+)
+
+// notifier shows desktop notifications and runs what their button offers.
+type notifier struct {
+	// send shows a notification; actions alternates action keys and labels.
+	send func(summary, body string, actions []string) (uint32, error)
+
+	mu     sync.Mutex
+	offers map[uint32]func()
+}
+
+func newNotifier(send func(summary, body string, actions []string) (uint32, error)) *notifier {
+	return &notifier{send: send, offers: map[uint32]func(){}}
+}
+
+func (n *notifier) failure(summary string, err error) {
 	log.Printf("%s: %v", summary, err)
-	if t.notify != nil {
-		t.notify(summary, err.Error(), nil)
-	}
-}
-
-func (t *Tray) notifyClosed(g group) {
-	if t.notify == nil {
-		return
-	}
-	lines := make([]string, len(g.services))
-	for i, s := range g.services {
-		lines[i] = strings.TrimPrefix(stopLabel(s), "Stop ")
-	}
-	action := "Stop"
-	if len(g.services) > 1 {
-		action = fmt.Sprintf("Stop all (%d)", len(g.services))
-	}
-	// Held across Notify so a close or click signal cannot arrive before the ID is registered.
-	t.pendingMu.Lock()
-	defer t.pendingMu.Unlock()
-	id := t.notify("Editor closed: "+g.title+" is still running", strings.Join(lines, "\n"), []string{"stop", action})
-	if id == 0 {
-		return
-	}
-	if t.pending == nil {
-		t.pending = map[uint32][]monitor.Service{}
-	}
-	t.pending[id] = g.services
-}
-
-func (t *Tray) handleNotification(signal *dbus.Signal) bool {
-	if signal == nil || len(signal.Body) != 2 {
-		return false
-	}
-	id, ok := signal.Body[0].(uint32)
-	if !ok {
-		return false
-	}
-	switch signal.Name {
-	case "org.freedesktop.Notifications.ActionInvoked":
-		t.pendingMu.Lock()
-		services := t.pending[id]
-		delete(t.pending, id)
-		t.pendingMu.Unlock()
-		ctx := t.ctx
-		if signal.Body[1] == "stop" && len(services) > 0 {
-			if ctx == nil {
-				ctx = context.Background()
-			}
-			go t.stopServices(ctx, services)
-		}
-	case "org.freedesktop.Notifications.NotificationClosed":
-		t.pendingMu.Lock()
-		delete(t.pending, id)
-		t.pendingMu.Unlock()
-	default:
-		return false
-	}
-	return true
-}
-
-func notify(ctx context.Context, conn *dbus.Conn, summary, body string, actions []string) uint32 {
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
-	defer cancel()
-	if actions == nil {
-		actions = []string{}
-	}
-	var id uint32
-	err := conn.Object("org.freedesktop.Notifications", "/org/freedesktop/Notifications").CallWithContext(ctx,
-		"org.freedesktop.Notifications.Notify", 0,
-		"DevLinger", uint32(0), "dialog-warning", validText(summary), validText(body), actions, map[string]dbus.Variant{}, int32(-1)).Store(&id)
-	if err != nil {
+	if _, err := n.send(validText(summary), validText(err.Error()), nil); err != nil {
 		log.Printf("notify: %v", err)
 	}
-	return id
+}
+
+// offer shows a notification with one button, which works until the
+// notification closes or the button is used.
+func (n *notifier) offer(summary, body, button string, run func()) {
+	// Held across send so a close or click signal cannot arrive before the ID is registered.
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	id, err := n.send(validText(summary), validText(body), []string{offerAction, button})
+	if err != nil {
+		log.Printf("notify: %v", err)
+		return
+	}
+	n.offers[id] = run
+}
+
+func (n *notifier) take(id uint32) func() {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	run := n.offers[id]
+	delete(n.offers, id)
+	return run
+}
+
+// handle receives the signals of every notification on the desktop, not only
+// DevLinger's.
+func (n *notifier) handle(signal *dbus.Signal) {
+	switch signal.Name {
+	case notificationsInterface + ".ActionInvoked":
+		var id uint32
+		var action string
+		if dbus.Store(signal.Body, &id, &action) != nil {
+			return
+		}
+		if run := n.take(id); run != nil && action == offerAction {
+			go run()
+		}
+	case notificationsInterface + ".NotificationClosed":
+		var id, reason uint32
+		if dbus.Store(signal.Body, &id, &reason) == nil {
+			n.take(id)
+		}
+	}
+}
+
+func sendNotification(ctx context.Context, conn *dbus.Conn) func(summary, body string, actions []string) (uint32, error) {
+	return func(summary, body string, actions []string) (id uint32, err error) {
+		ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		err = conn.Object(notificationsInterface, notificationsPath).CallWithContext(ctx, notificationsInterface+".Notify", 0,
+			"DevLinger", uint32(0), "dialog-warning", summary, body, actions, map[string]dbus.Variant{}, int32(-1)).Store(&id)
+		return id, err
+	}
 }
