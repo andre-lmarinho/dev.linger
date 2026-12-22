@@ -103,7 +103,7 @@ func find(t *testing.T, tray *Tray, label string) layout {
 	return item
 }
 
-func workload(now time.Time) []monitor.Service {
+func workload() []monitor.Service {
 	return []monitor.Service{
 		{Name: "Vite", Known: true, PID: 42, Project: "/w/shop", Endpoints: []monitor.Endpoint{{Address: "127.0.0.1", Port: 5173}, {Address: "::1", Port: 5173}}},
 		{Name: "shop", Docker: true, Project: "/w/shop", Members: []monitor.Service{{Name: "db", Endpoints: []monitor.Endpoint{{Address: "0.0.0.0", Port: 5432}}}}},
@@ -114,7 +114,7 @@ func workload(now time.Time) []monitor.Service {
 
 func TestMenuGroupsByProject(t *testing.T) {
 	tray := &Tray{}
-	tray.setServices(workload(time.Now()))
+	tray.setServices(workload())
 	want := []string{"api :8000", "shop :5173, :5432", "-", "Other listeners (1)", "-", "Stop everything"}
 	if got := labels(tray.menu); !slices.Equal(got, want) {
 		t.Fatalf("top level:\n got %q\nwant %q", got, want)
@@ -193,14 +193,14 @@ func TestStandaloneContainersShareAGroup(t *testing.T) {
 
 func TestScanErrorShowsNotice(t *testing.T) {
 	tray := &Tray{}
-	tray.applyUpdate(workload(time.Now()), errors.New("boom"))
+	tray.applyUpdate(workload(), errors.New("boom"))
 	if got := labels(tray.menu); !slices.Equal(got, []string{"Unable to read listeners"}) || tray.menu[0].ID != noticeID {
 		t.Fatalf("scan error must show only a notice row: %q", got)
 	}
 	if tray.Event(noticeID, "clicked", dbus.Variant{}, 0) != nil || len(tray.actions) != 0 {
 		t.Fatal("notice row must not be clickable")
 	}
-	tray.applyUpdate(workload(time.Now()), nil)
+	tray.applyUpdate(workload(), nil)
 	if tray.projects != 2 {
 		t.Fatalf("recovered menu lost the projects: %q", labels(tray.menu))
 	}
@@ -333,7 +333,7 @@ func received(t *testing.T, called chan monitor.Service, n int) []monitor.Servic
 
 func TestClickStopsMappedService(t *testing.T) {
 	tray, called := stopRecorder()
-	tray.setServices(workload(time.Now()))
+	tray.setServices(workload())
 	if err := tray.Event(find(t, tray, "Stop Django :8000").ID, "clicked", dbus.Variant{}, 0); err != nil {
 		t.Fatal(err)
 	}
@@ -349,7 +349,7 @@ func TestClickStopsMappedService(t *testing.T) {
 
 func TestStopAllInProjectStopsOnlyThatProject(t *testing.T) {
 	tray, called := stopRecorder()
-	tray.setServices(workload(time.Now()))
+	tray.setServices(workload())
 	tray.Event(find(t, tray, "Stop all (2)").ID, "clicked", dbus.Variant{}, 0)
 	for _, s := range received(t, called, 2) {
 		if s.Project != "/w/shop" {
@@ -360,7 +360,7 @@ func TestStopAllInProjectStopsOnlyThatProject(t *testing.T) {
 
 func TestStopEverythingSkipsOtherListeners(t *testing.T) {
 	tray, called := stopRecorder()
-	tray.setServices(workload(time.Now()))
+	tray.setServices(workload())
 	confirm := children(find(t, tray, "Stop everything"))
 	if got := labels(confirm); !slices.Equal(got, []string{"Stop 3 services in 2 projects"}) {
 		t.Fatalf("confirmation: %q", got)
@@ -379,7 +379,7 @@ func TestStopFailureNotifies(t *testing.T) {
 		stop:   func(context.Context, monitor.Service) error { return errors.New("permission denied") },
 		notify: func(summary, body string, _ []string) uint32 { notified <- summary + ": " + body; return 0 },
 	}
-	tray.setServices(workload(time.Now()))
+	tray.setServices(workload())
 	tray.Event(find(t, tray, "Stop Django :8000").ID, "clicked", dbus.Variant{}, 0)
 	select {
 	case got := <-notified:
@@ -394,7 +394,7 @@ func TestStopFailureNotifies(t *testing.T) {
 func TestOpenRowOpensURL(t *testing.T) {
 	opened := make(chan string, 1)
 	tray := &Tray{open: func(url string) error { opened <- url; return nil }}
-	tray.setServices(workload(time.Now()))
+	tray.setServices(workload())
 	tray.Event(find(t, tray, "Open localhost:5173").ID, "clicked", dbus.Variant{}, 0)
 	select {
 	case url := <-opened:
@@ -426,13 +426,12 @@ func TestOpeningMenuRequestsScan(t *testing.T) {
 // Trays that rebuild on every update close an open menu.
 func TestRescanKeepsOpenMenu(t *testing.T) {
 	tray := &Tray{}
-	now := time.Now()
-	tray.applyUpdate(workload(now), nil)
+	tray.applyUpdate(workload(), nil)
 	revision, django := tray.revision, find(t, tray, "Stop Django :8000").ID
-	if tray.applyUpdate(workload(now), nil) || tray.revision != revision {
+	if tray.applyUpdate(workload(), nil) || tray.revision != revision {
 		t.Fatal("an unchanged rescan was announced")
 	}
-	services := workload(now)[:3]
+	services := workload()[:3]
 	if !tray.applyUpdate(services, nil) {
 		t.Fatal("a changed rescan was not announced")
 	}
@@ -452,7 +451,7 @@ func TestEditorClosedNotifies(t *testing.T) {
 		notes <- shown{summary, body, actions}
 		return 7
 	}
-	open := workload(time.Now())
+	open := workload()
 	open[0].EditorOpen, open[1].EditorOpen = true, false // Vite has it open, Compose does not
 	scan := func(services []monitor.Service) {
 		tray.applyUpdate(services, nil)
@@ -467,7 +466,7 @@ func TestEditorClosedNotifies(t *testing.T) {
 		t.Fatalf("notified while the editor is open: %+v", n)
 	default:
 	}
-	scan(workload(time.Now()))
+	scan(workload())
 	select {
 	case n := <-notes:
 		if n.summary != "Editor closed: shop is still running" || n.body != "Vite :5173\nDocker Compose (1) :5432" || !slices.Equal(n.actions, []string{"stop", "Stop all (2)"}) {
@@ -476,7 +475,7 @@ func TestEditorClosedNotifies(t *testing.T) {
 	default:
 		t.Fatal("editor closing was not notified")
 	}
-	later := append(workload(time.Now()), monitor.Service{Name: "Astro", Known: true, PID: 99, Project: "/w/shop"})
+	later := append(workload(), monitor.Service{Name: "Astro", Known: true, PID: 99, Project: "/w/shop"})
 	scan(later)
 	select {
 	case n := <-notes:
@@ -565,8 +564,8 @@ func TestEditorClosedNotifiesOnlyItsOwnProject(t *testing.T) {
 
 func TestClosedNotificationForgetsItsProject(t *testing.T) {
 	tray, called := stopRecorder()
-	tray.setServices(workload(time.Now()))
-	tray.pending = map[uint32][]monitor.Service{3: workload(time.Now())[:1]}
+	tray.setServices(workload())
+	tray.pending = map[uint32][]monitor.Service{3: workload()[:1]}
 	tray.handleNotification(&dbus.Signal{Name: "org.freedesktop.Notifications.NotificationClosed", Body: []interface{}{uint32(3), uint32(2)}})
 	tray.handleNotification(&dbus.Signal{Name: "org.freedesktop.Notifications.ActionInvoked", Body: []interface{}{uint32(3), "stop"}})
 	received(t, called, 0)
