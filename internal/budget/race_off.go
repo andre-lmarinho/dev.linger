@@ -1,5 +1,5 @@
 //go:build !race
 
-package monitor
+package budget
 
 const raceDetector = false

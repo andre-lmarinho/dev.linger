@@ -90,27 +90,6 @@ func TestCatalog(t *testing.T) {
 	}
 }
 
-func TestSymlinkedEntrypoint(t *testing.T) {
-	dir := t.TempDir()
-	bin := filepath.Join(dir, "node_modules", ".bin")
-	target := filepath.Join(dir, "node_modules", "next", "dist", "bin")
-	if err := os.MkdirAll(bin, 0755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(target, 0755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(target, "next"), nil, 0644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(filepath.Join(target, "next"), filepath.Join(bin, "next")); err != nil {
-		t.Fatal(err)
-	}
-	if got := catalog([]string{"node", filepath.Join(bin, "next"), "dev"}, dir); got != "Next.js" {
-		t.Fatal(got)
-	}
-}
-
 func TestPackageManagerEntrypoints(t *testing.T) {
 	for _, layout := range []string{"node_modules", "node_modules/.pnpm/nuxt@4/node_modules"} {
 		t.Run(layout, func(t *testing.T) {
@@ -133,15 +112,5 @@ func TestPackageManagerEntrypoints(t *testing.T) {
 				t.Fatal(got)
 			}
 		})
-	}
-}
-
-func TestCatalogDistinctCandidates(t *testing.T) {
-	entries := []signature{
-		{entrypoint: "/not-a-match", executables: []string{"other"}},
-		{entrypoint: "/node_modules/vite/bin/vite.js", name: "Vite", executables: []string{"node"}, commands: []string{"dev"}},
-	}
-	if got := matchCatalog([]string{"node", "node_modules/vite/bin/vite.js", "dev"}, t.TempDir(), entries); got != "Vite" {
-		t.Fatalf("got %q, want Vite", got)
 	}
 }

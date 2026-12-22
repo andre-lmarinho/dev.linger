@@ -2,19 +2,17 @@
 
 These are the reference numbers of DevLinger's current performance baseline. Every developer who checks out this repository and repeats the commands below gets the same values — the indicators are hardware-independent by construction. Elapsed time is not a baseline number: it is machine-local and belongs to no contract. See [README.md](README.md).
 
-Measured for the `v0.4.1` release candidate on 2026-11-18 with Go 1.27.3 and the fixed `BenchmarkControlledWorkload` fixture.
+Measured for `v0.4.4` on 2026-12-22 with Go 1.27.3 and the fixed `BenchmarkControlledWorkload` fixture.
 
 ## Indicators
 
 | Indicator | Observed | Budget (enforced by `go test ./...`) | Reproducibility |
 |---|---:|---:|---|
-| Discovery `allocs/op` | 14,881 | ≤ 15,200 | Exact on any machine with Go 1.27.3 |
-| Discovery `B/op` | ~1,23–1,31 MB | ≤ 1,400,000 | Varies a few % with GC state; ceiling is the contract |
-| Layout `allocs/op` | 628 | ≤ 660 | Exact on any machine with Go 1.27.3 |
-| Layout `B/op` | 39,281 | ≤ 42,600 | Exact on any machine with Go 1.27.3 |
-| Release binary | 8,495,367 bytes | comparator verdict | Exact for the same Go toolchain |
-
-Layout rows: measured for `v0.4.2`, after the project-grouped menu. Other rows: `v0.4.1`.
+| Discovery `allocs/op` | 14,799 | ≤ 15,200 | Exact on any machine with Go 1.27.3 |
+| Discovery `B/op` | ~1.24 MB | ≤ 1,400,000 | Varies a few % with GC state; ceiling is the contract |
+| Layout `allocs/op` | 588 | ≤ 660 | Exact on any machine with Go 1.27.3 |
+| Layout `B/op` | 38,161 | ≤ 42,600 | Exact on any machine with Go 1.27.3 |
+| Release binary | 8,519,840 bytes | comparator verdict | Exact for the same Go toolchain |
 
 ## How to verify
 

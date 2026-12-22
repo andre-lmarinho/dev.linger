@@ -12,7 +12,9 @@ class ParseTest(unittest.TestCase):
         self.assertEqual(
             parse(output),
             {
-                "BenchmarkLayout": (123.0, 14761, 235),
-                "BenchmarkFast": (9.87, 12, 1),
+                ("Layout", "B/op"): 14761,
+                ("Layout", "allocs/op"): 235,
+                ("Fast", "B/op"): 12,
+                ("Fast", "allocs/op"): 1,
             },
         )
