@@ -398,6 +398,10 @@ func (t *Tray) Update(services []monitor.Service, scanErr error) {
 		closed = t.editorsClosed()
 	}
 	projects := t.projects
+	title := projectsTitle(projects)
+	if t.notice != "" {
+		title = t.notice
+	}
 	rev := t.revision
 	t.mu.Unlock()
 	for _, g := range closed {
@@ -406,7 +410,7 @@ func (t *Tray) Update(services []monitor.Service, scanErr error) {
 	if !changed {
 		return
 	}
-	t.props.SetMust("org.kde.StatusNotifierItem", "Title", "DevLinger — "+projectsTitle(projects))
+	t.props.SetMust("org.kde.StatusNotifierItem", "Title", "DevLinger — "+title)
 	active := scanErr != nil || projects > 0
 	t.props.SetMust("org.kde.StatusNotifierItem", "IconName", iconName(active))
 	t.props.SetMust("org.kde.StatusNotifierItem", "IconPixmap", trayIcon(active))
@@ -569,8 +573,8 @@ func (t *Tray) groupMenu(g group, project bool) layout {
 
 func stopLabel(s monitor.Service) string {
 	name := s.Name
-	if len(name) > maxNameLen {
-		name = name[:maxNameLen] + "…"
+	if runes := []rune(name); len(runes) > maxNameLen {
+		name = string(runes[:maxNameLen]) + "…"
 	}
 	kind := name
 	switch {
@@ -652,8 +656,12 @@ func (t *Tray) newID(key string) int32 {
 	return id
 }
 
+// validText makes text safe to send: names from /proc may hold any bytes, and
+// D-Bus drops a message that is not valid UTF-8.
+func validText(text string) string { return strings.ToValidUTF8(text, "\uFFFD") }
+
 func textRow(id int32, label string) layout {
-	return layout{ID: id, Properties: map[string]dbus.Variant{"label": dbus.MakeVariant(label), "enabled": dbus.MakeVariant(false)}, Children: []dbus.Variant{}}
+	return layout{ID: id, Properties: map[string]dbus.Variant{"label": dbus.MakeVariant(validText(label)), "enabled": dbus.MakeVariant(false)}, Children: []dbus.Variant{}}
 }
 
 func (t *Tray) submenu(key, label string, items []layout) layout {
@@ -662,7 +670,7 @@ func (t *Tray) submenu(key, label string, items []layout) layout {
 		children[i] = dbus.MakeVariant(item)
 	}
 	return layout{ID: t.newID(key), Properties: map[string]dbus.Variant{
-		"label": dbus.MakeVariant(label), "enabled": dbus.MakeVariant(true), "children-display": dbus.MakeVariant("submenu"),
+		"label": dbus.MakeVariant(validText(label)), "enabled": dbus.MakeVariant(true), "children-display": dbus.MakeVariant("submenu"),
 	}, Children: children}
 }
 
@@ -670,14 +678,14 @@ func (t *Tray) stopRow(key, label string, services []monitor.Service) layout {
 	id := t.newID(key)
 	t.actions[id] = action{stop: services}
 	return layout{ID: id, Properties: map[string]dbus.Variant{
-		"label": dbus.MakeVariant(label), "enabled": dbus.MakeVariant(true), "icon-name": dbus.MakeVariant("process-stop"),
+		"label": dbus.MakeVariant(validText(label)), "enabled": dbus.MakeVariant(true), "icon-name": dbus.MakeVariant("process-stop"),
 	}, Children: []dbus.Variant{}}
 }
 
 func (t *Tray) openRow(key, label, url string) layout {
 	id := t.newID(key)
 	t.actions[id] = action{url: url}
-	return layout{ID: id, Properties: map[string]dbus.Variant{"label": dbus.MakeVariant(label), "enabled": dbus.MakeVariant(true)}, Children: []dbus.Variant{}}
+	return layout{ID: id, Properties: map[string]dbus.Variant{"label": dbus.MakeVariant(validText(label)), "enabled": dbus.MakeVariant(true)}, Children: []dbus.Variant{}}
 }
 
 func (t *Tray) GetLayout(parent int32, depth int32, properties []string) (uint32, layout, *dbus.Error) {
@@ -913,7 +921,7 @@ func notify(ctx context.Context, conn *dbus.Conn, summary, body string, actions 
 	var id uint32
 	err := conn.Object("org.freedesktop.Notifications", "/org/freedesktop/Notifications").CallWithContext(ctx,
 		"org.freedesktop.Notifications.Notify", 0,
-		"DevLinger", uint32(0), "dialog-warning", summary, body, actions, map[string]dbus.Variant{}, int32(-1)).Store(&id)
+		"DevLinger", uint32(0), "dialog-warning", validText(summary), validText(body), actions, map[string]dbus.Variant{}, int32(-1)).Store(&id)
 	if err != nil {
 		log.Printf("notify: %v", err)
 	}
