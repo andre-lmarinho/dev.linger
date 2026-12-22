@@ -329,6 +329,7 @@ func iconName(active bool) string {
 // IconPixmap.
 const iconThemeIndex = `[Icon Theme]
 Name=Hicolor
+Comment=DevLinger tray icons
 Directories=scalable/status
 
 [scalable/status]
