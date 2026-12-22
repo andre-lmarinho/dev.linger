@@ -11,13 +11,11 @@ func TestLayoutBudget(t *testing.T) {
 	if raceDetector {
 		t.Skip("allocation budgets are not meaningful under the race detector")
 	}
-	services := layoutServices()
+	run := layoutWorkload()
 	result := testing.Benchmark(func(b *testing.B) {
 		b.ReportAllocs()
-		t := &Tray{}
-		for i := 0; i < b.N; i++ {
-			t.setServices(services)
-			t.root()
+		for b.Loop() {
+			run()
 		}
 	})
 	const maxAllocs, maxBytes = 660, 42_600

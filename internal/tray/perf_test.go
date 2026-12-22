@@ -6,14 +6,13 @@ import (
 	"github.com/devlinger/devlinger/internal/monitor"
 )
 
-// layoutServices mirrors the controlled monitor workload: three local
-// servers, five unrecognized listeners, two Compose groups and two
-// standalone containers.
-func layoutServices() []monitor.Service {
-	return []monitor.Service{
-		{Name: "Vite", Kind: monitor.Server, Project: "/work/alpha", Ports: []uint16{3000}},
-		{Name: "Django", Kind: monitor.Server, Project: "/work/beta", Ports: []uint16{8000}},
-		{Name: "Storybook", Kind: monitor.Server, Project: "/work/gamma", Ports: []uint16{6006}},
+// layoutWorkload mirrors the controlled monitor workload: it groups the
+// services, updates the menu and renders it.
+func layoutWorkload() func() {
+	services := []monitor.Service{
+		{Name: "Vite", Kind: monitor.Server, PID: 1, Project: "/work/alpha", Ports: []uint16{3000}},
+		{Name: "Django", Kind: monitor.Server, PID: 2, Project: "/work/beta", Ports: []uint16{8000}},
+		{Name: "Storybook", Kind: monitor.Server, PID: 3, Project: "/work/gamma", Ports: []uint16{6006}},
 		{Name: "other-1", PID: 101, Ports: []uint16{5010}},
 		{Name: "other-2", PID: 102, Ports: []uint16{5011}},
 		{Name: "other-3", PID: 103, Ports: []uint16{5012}},
@@ -24,16 +23,17 @@ func layoutServices() []monitor.Service {
 		{Name: "standalone-a", Kind: monitor.Container, ContainerIDs: []string{"standalone-a"}},
 		{Name: "standalone-b", Kind: monitor.Container, ContainerIDs: []string{"standalone-b"}},
 	}
+	m := &menu{}
+	return func() {
+		m.showServices(groupServices(services))
+		m.root()
+	}
 }
 
-// BenchmarkLayout measures the full menu update: service bookkeeping plus
-// the complete D-BusMenu layout render.
 func BenchmarkLayout(b *testing.B) {
-	services := layoutServices()
-	t := &Tray{}
+	run := layoutWorkload()
 	b.ReportAllocs()
 	for b.Loop() {
-		t.setServices(services)
-		t.root()
+		run()
 	}
 }

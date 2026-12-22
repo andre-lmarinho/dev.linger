@@ -6,23 +6,29 @@ import (
 	"github.com/devlinger/devlinger/internal/monitor"
 )
 
-func (t *Tray) editorsClosed() []group {
+// editorWatch remembers which projects an editor had open at the last scan.
+type editorWatch struct{ open map[string]bool }
+
+// closed returns the projects whose editor closed since the previous call.
+func (w *editorWatch) closed(projects []group) []group {
 	open := map[string]bool{}
-	for _, g := range t.groups {
-		now := slices.ContainsFunc(g.services, func(s monitor.Service) bool { return s.EditorOpen })
-		for _, id := range identities(g) {
-			open[id] = open[id] || now
+	for _, g := range projects {
+		if slices.ContainsFunc(g.services, func(s monitor.Service) bool { return s.EditorOpen }) {
+			for _, id := range identities(g) {
+				open[id] = true
+			}
 		}
 	}
 	var closed []group
-	for _, g := range t.groups {
+	for _, g := range projects {
 		ids := identities(g)
-		was := slices.ContainsFunc(ids, func(id string) bool { return t.editorOpen[id] })
-		if was && !slices.ContainsFunc(ids, func(id string) bool { return open[id] }) {
+		was := slices.ContainsFunc(ids, func(id string) bool { return w.open[id] })
+		is := slices.ContainsFunc(ids, func(id string) bool { return open[id] })
+		if was && !is {
 			closed = append(closed, g)
 		}
 	}
-	t.editorOpen = open
+	w.open = open
 	return closed
 }
 

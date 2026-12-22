@@ -3,23 +3,14 @@ package tray
 import (
 	"fmt"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/devlinger/devlinger/internal/monitor"
 )
 
-func projectsTitle(count int) string {
-	switch count {
-	case 0:
-		return "Nothing left running"
-	case 1:
-		return "1 project running"
-	}
-	return fmt.Sprintf("%d projects running", count)
-}
-
+// group is a set of services shown, and stopped, together.
 type group struct {
 	key, title string
 	services   []monitor.Service
@@ -27,13 +18,13 @@ type group struct {
 
 // groupServices keeps unrecognized listeners apart from the projects, so that
 // no bulk stop reaches them.
-func groupServices(services []monitor.Service) (projects []group, other group) {
+func groupServices(services []monitor.Service) (projects []group, others []monitor.Service) {
 	index := map[string]int{}
 	for _, s := range services {
 		var key, title string
 		switch {
 		case s.Kind == monitor.Listener:
-			other.services = append(other.services, s)
+			others = append(others, s)
 			continue
 		case s.Project != "":
 			key, title = "dir:"+s.Project, filepath.Base(s.Project)
@@ -52,12 +43,36 @@ func groupServices(services []monitor.Service) (projects []group, other group) {
 		}
 		projects[i].services = append(projects[i].services, s)
 	}
-	sort.SliceStable(projects, func(i, j int) bool { return projects[i].title < projects[j].title })
-	other.key, other.title = "other", fmt.Sprintf("Other listeners (%d)", len(other.services))
-	return projects, other
+	slices.SortStableFunc(projects, func(a, b group) int { return strings.Compare(a.title, b.title) })
+	return projects, others
 }
 
-func stopLabel(s monitor.Service) string {
+func (g group) ports() []uint16 {
+	var ports []uint16
+	for _, s := range g.services {
+		for _, port := range s.Ports {
+			if !slices.Contains(ports, port) {
+				ports = append(ports, port)
+			}
+		}
+	}
+	return ports
+}
+
+func projectsTitle(count int) string {
+	switch count {
+	case 0:
+		return "Nothing left running"
+	case 1:
+		return "1 project running"
+	}
+	return fmt.Sprintf("%d projects running", count)
+}
+
+func stopAllLabel(g group) string { return fmt.Sprintf("Stop all (%d)", len(g.services)) }
+
+func describe(s monitor.Service) string {
+	const maxNameLen = 40
 	name := s.Name
 	if runes := []rune(name); len(runes) > maxNameLen {
 		name = string(runes[:maxNameLen]) + "…"
@@ -68,31 +83,29 @@ func stopLabel(s monitor.Service) string {
 	case monitor.Container:
 		name = "container " + name
 	}
-	return "Stop " + joinParts(name, formatPorts(s.Ports, 0))
+	return withPorts(name, formatPorts(s.Ports))
 }
 
-func formatPorts(ports []uint16, max int) string {
-	var b strings.Builder
+func (g group) describe() string {
+	const maxPorts = 3
+	ports := g.ports()
+	if len(ports) > maxPorts {
+		return withPorts(g.title, formatPorts(ports[:maxPorts])+", …")
+	}
+	return withPorts(g.title, formatPorts(ports))
+}
+
+func withPorts(name, ports string) string {
+	if name == "" || ports == "" {
+		return name + ports
+	}
+	return name + " " + ports
+}
+
+func formatPorts(ports []uint16) string {
+	formatted := make([]string, len(ports))
 	for i, port := range ports {
-		if max > 0 && i == max {
-			b.WriteString(", …")
-			break
-		}
-		if i > 0 {
-			b.WriteString(", ")
-		}
-		b.WriteByte(':')
-		b.WriteString(strconv.Itoa(int(port)))
+		formatted[i] = ":" + strconv.Itoa(int(port))
 	}
-	return b.String()
-}
-
-func joinParts(parts ...string) string {
-	kept := parts[:0]
-	for _, part := range parts {
-		if part != "" {
-			kept = append(kept, part)
-		}
-	}
-	return strings.Join(kept, " ")
+	return strings.Join(formatted, ", ")
 }

@@ -37,25 +37,23 @@ func main() {
 		log.Fatal(err)
 	}
 	defer t.Close()
-	go func() {
-		ticker := time.NewTicker(scanInterval)
-		defer ticker.Stop()
-		for {
-			services, err := monitor.Scan(ctx)
-			if ctx.Err() != nil {
-				return
-			}
-			if err != nil {
-				log.Print(err)
-			}
-			t.Update(services, err)
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-			case <-t.Refresh():
-			}
+
+	ticker := time.NewTicker(scanInterval)
+	defer ticker.Stop()
+	for {
+		services, err := monitor.Scan(ctx)
+		if ctx.Err() != nil {
+			return
 		}
-	}()
-	<-ctx.Done()
+		if err != nil {
+			log.Print(err)
+		}
+		t.Update(services, err)
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		case <-t.Refresh():
+		}
+	}
 }
