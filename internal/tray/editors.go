@@ -31,8 +31,8 @@ func (t *Tray) editorsClosed() []group {
 func identities(g group) []string {
 	ids := []string{g.key}
 	for _, s := range g.services {
-		if s.Docker && len(s.Members) > 0 {
-			ids = append(ids, "compose:"+s.Name)
+		if s.Kind == monitor.Compose {
+			ids = append(ids, s.Key())
 		}
 	}
 	return ids

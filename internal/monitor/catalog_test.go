@@ -135,3 +135,13 @@ func TestPackageManagerEntrypoints(t *testing.T) {
 		})
 	}
 }
+
+func TestCatalogDistinctCandidates(t *testing.T) {
+	entries := []signature{
+		{entrypoint: "/not-a-match", executables: []string{"other"}},
+		{entrypoint: "/node_modules/vite/bin/vite.js", name: "Vite", executables: []string{"node"}, commands: []string{"dev"}},
+	}
+	if got := matchCatalog([]string{"node", "node_modules/vite/bin/vite.js", "dev"}, t.TempDir(), entries); got != "Vite" {
+		t.Fatalf("got %q, want Vite", got)
+	}
+}

@@ -15,153 +15,134 @@ import (
 	"time"
 )
 
-// dockerShortIDLen is Docker's short image ID convention: the first 12 hex
-// characters, used as a display name when a container has no readable name.
-const dockerShortIDLen = 12
-
-func dockerCgroupID(cgroup string) string {
-	for _, line := range strings.Split(cgroup, "\n") {
-		fields := strings.SplitN(line, ":", 3)
-		if len(fields) != 3 {
-			continue
-		}
-		parts := strings.Split(fields[2], "/")
-		for i, part := range parts {
-			id := ""
-			if strings.HasPrefix(part, "docker-") && strings.HasSuffix(part, ".scope") {
-				id = strings.TrimSuffix(strings.TrimPrefix(part, "docker-"), ".scope")
-			}
-			if i > 0 && parts[i-1] == "docker" {
-				id = part
-			}
-			if len(id) != 64 {
-				continue
-			}
-			valid := true
-			for _, c := range id {
-				if !strings.ContainsRune("0123456789abcdef", c) {
-					valid = false
-					break
-				}
-			}
-			if valid {
-				return id
-			}
-		}
-	}
-	return ""
-}
-
 type container struct {
-	ID     string            `json:"Id"`
-	Names  []string          `json:"Names"`
-	Labels map[string]string `json:"Labels"`
+	ID     string `json:"Id"`
+	Names  []string
+	Labels map[string]string
 	Ports  []struct {
-		IP         string `json:"IP"`
-		PublicPort uint16 `json:"PublicPort"`
-		Type       string `json:"Type"`
-	} `json:"Ports"`
-}
-
-func docker(ctx context.Context) []container {
-	socket, ok := dockerSocket()
-	if !ok {
-		return nil
+		PublicPort uint16
+		Type       string
 	}
-	return dockerAt(ctx, socket)
 }
 
-func dockerSocket() (string, bool) {
-	if host := os.Getenv("DOCKER_HOST"); host != "" {
-		if !strings.HasPrefix(host, "unix:///") {
-			return "", false
+func (c container) name() string {
+	if len(c.Names) > 0 {
+		return strings.TrimPrefix(c.Names[0], "/")
+	}
+	const shortIDLen = 12 // Docker's own convention
+	return c.ID[:min(shortIDLen, len(c.ID))]
+}
+
+// containerServices returns one service per Compose project and one per
+// container outside any project.
+func containerServices(containers []container) []Service {
+	var services []Service
+	projects := map[string]int{}
+	for _, c := range containers {
+		project := c.Labels["com.docker.compose.project"]
+		i, found := projects[project]
+		if !found {
+			i = len(services)
+			s := Service{Name: c.name(), Kind: Container, Project: c.Labels["com.docker.compose.project.working_dir"]}
+			if project != "" {
+				s.Name, s.Kind = project, Compose
+				projects[project] = i
+			}
+			services = append(services, s)
 		}
-		return strings.TrimPrefix(host, "unix://"), true
+		services[i].ContainerIDs = append(services[i].ContainerIDs, c.ID)
+		for _, p := range c.Ports {
+			if p.Type == "tcp" && p.PublicPort != 0 {
+				services[i].Ports = addPort(services[i].Ports, p.PublicPort)
+			}
+		}
+	}
+	return services
+}
+
+// inContainer reports whether a /proc/<pid>/cgroup file places its process in
+// the container: under docker-<id>.scope with the systemd cgroup driver, under
+// docker/<id> with cgroupfs.
+func inContainer(cgroup, id string) bool {
+	return strings.Contains(cgroup, "/docker-"+id+".scope") || strings.Contains(cgroup, "/docker/"+id)
+}
+
+func dockerSocket() (string, error) {
+	if host := os.Getenv("DOCKER_HOST"); host != "" {
+		path, ok := strings.CutPrefix(host, "unix://")
+		if !ok || !filepath.IsAbs(path) {
+			return "", errors.New("Docker host is not a local Unix socket")
+		}
+		return path, nil
 	}
 	if runtime := os.Getenv("XDG_RUNTIME_DIR"); runtime != "" {
-		path := filepath.Join(runtime, "docker.sock")
-		if info, err := os.Stat(path); err == nil && info.Mode()&os.ModeSocket != 0 {
-			return path, true
+		rootless := filepath.Join(runtime, "docker.sock")
+		if info, err := os.Stat(rootless); err == nil && info.Mode()&os.ModeSocket != 0 {
+			return rootless, nil
 		}
 	}
-	return "/var/run/docker.sock", true
+	return "/var/run/docker.sock", nil
 }
 
-func dockerAt(ctx context.Context, socket string) []container {
-	transport := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-		return (&net.Dialer{}).DialContext(ctx, "unix", socket)
-	}}
-	defer transport.CloseIdleConnections()
-	client := &http.Client{Transport: transport, Timeout: 3 * time.Second}
-	req, err := http.NewRequestWithContext(ctx, "GET", "http://docker/containers/json", nil)
+func dockerRequest(ctx context.Context, method, path string) (*http.Response, error) {
+	socket, err := dockerSocket()
 	if err != nil {
-		return nil
+		return nil, err
 	}
-	resp, err := client.Do(req)
+	req, err := http.NewRequestWithContext(ctx, method, "http://docker"+path, nil)
 	if err != nil {
-		return nil
+		return nil, err
+	}
+	client := http.Client{Transport: &http.Transport{
+		DisableKeepAlives: true,
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return new(net.Dialer).DialContext(ctx, "unix", socket)
+		},
+	}}
+	return client.Do(req)
+}
+
+func listContainers(ctx context.Context) ([]container, error) {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	resp, err := dockerRequest(ctx, http.MethodGet, "/containers/json")
+	if err != nil {
+		return nil, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil
+		return nil, fmt.Errorf("Docker list returned %s", resp.Status)
 	}
-	var result []container
-	if json.NewDecoder(resp.Body).Decode(&result) != nil {
-		return nil
+	var containers []container
+	if err := json.NewDecoder(resp.Body).Decode(&containers); err != nil {
+		return nil, err
 	}
-	return result
+	return containers, nil
 }
 
-func stopContainers(ctx context.Context, service Service) error {
-	ids := []string{service.ContainerID}
-	if len(service.Members) > 0 {
-		ids = ids[:0]
-		for _, member := range service.Members {
-			ids = append(ids, member.ContainerID)
-		}
-	}
-	socket, ok := dockerSocket()
-	if !ok {
-		return errors.New("Docker host is not a local Unix socket")
-	}
-	transport := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-		return (&net.Dialer{}).DialContext(ctx, "unix", socket)
-	}}
-	defer transport.CloseIdleConnections()
-	client := &http.Client{Transport: transport}
-
-	errs := make(chan error, len(ids))
+func stopContainers(ctx context.Context, ids []string) error {
+	errs := make([]error, len(ids))
 	var wg sync.WaitGroup
-	for _, id := range ids {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			if id == "" {
-				errs <- errors.New("container has no identity")
-				return
+	for i, id := range ids {
+		wg.Go(func() {
+			if err := stopContainer(ctx, id); err != nil {
+				errs[i] = fmt.Errorf("stop container %s: %w", id, err)
 			}
-			endpoint := "http://docker/containers/" + url.PathEscape(id) + "/stop?t=-1"
-			req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, nil)
-			if err == nil {
-				var resp *http.Response
-				resp, err = client.Do(req)
-				if err == nil {
-					resp.Body.Close()
-					if resp.StatusCode != http.StatusNoContent && resp.StatusCode != http.StatusNotModified {
-						err = fmt.Errorf("Docker stop returned %s", resp.Status)
-					}
-				}
-			}
-			if err != nil {
-				errs <- fmt.Errorf("stop container %s: %w", id, err)
-			}
-		}()
+		})
 	}
 	wg.Wait()
-	close(errs)
-	var result []error
-	for err := range errs {
-		result = append(result, err)
+	return errors.Join(errs...)
+}
+
+func stopContainer(ctx context.Context, id string) error {
+	// t=-1 waits for the container instead of killing it after a timeout.
+	resp, err := dockerRequest(ctx, http.MethodPost, "/containers/"+url.PathEscape(id)+"/stop?t=-1")
+	if err != nil {
+		return err
 	}
-	return errors.Join(result...)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusNoContent && resp.StatusCode != http.StatusNotModified {
+		return fmt.Errorf("Docker stop returned %s", resp.Status)
+	}
+	return nil
 }

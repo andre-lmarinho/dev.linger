@@ -15,8 +15,42 @@ var editors = map[string]bool{
 	"subl": true, "sublime_text": true,
 }
 
-// dirNamed returns "" unless exactly one directory matches: a wrong match
-// would let "Stop all" reach another project's containers.
+// markProjects settles which project directory each service belongs to and
+// whether an editor has it open.
+func markProjects(services []Service, processes map[int]process, home string) {
+	isProject := func(dir string) bool { return filepath.IsAbs(dir) && dir != "/" && dir != home }
+	var open []string
+	for _, p := range processes {
+		if isProject(p.cwd) && editors[executableName(p.args)] {
+			open = append(open, p.cwd)
+		}
+	}
+	inUse := slices.Clone(open)
+	for i := range services {
+		if isProject(services[i].Project) {
+			inUse = append(inUse, services[i].Project)
+		} else {
+			services[i].Project = ""
+		}
+	}
+	for i := range services {
+		s := &services[i]
+		// Supabase CLI containers name their Compose project but not its directory;
+		// Compose and Supabase both name a project after its directory by default.
+		if s.Kind == Compose && s.Project == "" {
+			s.Project = dirNamed(s.Name, inUse, isProject)
+		}
+		s.EditorOpen = s.Project != "" && slices.ContainsFunc(open, func(cwd string) bool {
+			return within(cwd, s.Project) || within(s.Project, cwd)
+		})
+	}
+}
+
+func within(dir, parent string) bool { return dir == parent || strings.HasPrefix(dir, parent+"/") }
+
+// dirNamed finds the project directory called name among dirs and their
+// parents. It returns "" unless exactly one matches: a wrong match would let
+// "Stop all" reach another project's containers.
 func dirNamed(name string, dirs []string, isProject func(string) bool) string {
 	match := ""
 	for _, dir := range dirs {
@@ -31,44 +65,4 @@ func dirNamed(name string, dirs []string, isProject func(string) bool) string {
 		}
 	}
 	return match
-}
-
-func markProjects(services []Service, processes map[int]process, home string) {
-	isProject := func(dir string) bool { return dir != "" && dir != "/" && dir != home }
-	var open []string
-	for _, p := range processes {
-		if isProject(p.cwd) && editors[executableName(p.args)] {
-			open = append(open, p.cwd)
-		}
-	}
-	for i := range services {
-		if !isProject(services[i].Project) {
-			services[i].Project = ""
-		}
-	}
-	// Supabase CLI containers name their Compose project but not its directory;
-	// Compose and Supabase both name a project after its directory by default.
-	dirs := slices.Clone(open)
-	for _, s := range services {
-		if s.Project != "" {
-			dirs = append(dirs, s.Project)
-		}
-	}
-	for i := range services {
-		if s := &services[i]; s.Docker && len(s.Members) > 0 && s.Project == "" {
-			s.Project = dirNamed(s.Name, dirs, isProject)
-		}
-	}
-	within := func(dir, parent string) bool { return dir == parent || strings.HasPrefix(dir, parent+"/") }
-	for i := range services {
-		if services[i].Project == "" {
-			continue
-		}
-		for _, cwd := range open {
-			if within(cwd, services[i].Project) || within(services[i].Project, cwd) {
-				services[i].EditorOpen = true
-				break
-			}
-		}
-	}
 }

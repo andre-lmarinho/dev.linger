@@ -1,48 +1,42 @@
 package monitor
 
-import (
-	"testing"
-)
+import "testing"
 
 func TestMarkProjects(t *testing.T) {
 	processes := map[int]process{
-		1: {pid: 1, cwd: "/home/u", args: []string{"/usr/share/code/code"}},                // main window, ignored
-		2: {pid: 2, cwd: "/w/shop", args: []string{"/usr/share/code/code --type=utility"}}, // workspace helper
-		3: {pid: 3, cwd: "/w/mono", args: []string{"nvim", "."}},                           // monorepo root
-		4: {pid: 4, cwd: "/w/api", args: []string{"bash"}},                                 // a terminal is not an editor
+		1: {cwd: "/home/u", args: []string{"/usr/share/code/code"}},                // main window, ignored
+		2: {cwd: "/w/shop", args: []string{"/usr/share/code/code --type=utility"}}, // workspace helper
+		3: {cwd: "/w/mono", args: []string{"nvim", "."}},                           // monorepo root
+		4: {cwd: "/w/api", args: []string{"bash"}},                                 // a terminal is not an editor
+		5: {cwd: "(unreachable)/w/lost", args: []string{"vim"}},                    // outside this mount namespace
 	}
-	services := []Service{
-		{Name: "shop", Project: "/w/shop"},
-		{Name: "web", Project: "/w/mono/apps/web"},
-		{Name: "api", Project: "/w/api"},
-		{Name: "root", Project: "/"},
-		{Name: "home", Project: "/home/u"},
-		{Name: "shop", Docker: true, Members: []Service{{Name: "db"}}}, // Supabase: no working_dir label
-		{Name: "elsewhere", Docker: true, Members: []Service{{Name: "db"}}},
+	tests := []struct {
+		service Service
+		project string
+		open    bool
+	}{
+		{Service{Name: "shop", Project: "/w/shop"}, "/w/shop", true},
+		{Service{Name: "web", Project: "/w/mono/apps/web"}, "/w/mono/apps/web", true},
+		{Service{Name: "api", Project: "/w/api"}, "/w/api", false},
+		{Service{Name: "root", Project: "/"}, "", false},
+		{Service{Name: "home", Project: "/home/u"}, "", false},
+		{Service{Name: "first", Project: "/a/twin"}, "/a/twin", false},
+		{Service{Name: "second", Project: "/b/twin"}, "/b/twin", false},
+		// Compose projects without a directory label, as Supabase starts them.
+		{Service{Name: "shop", Kind: Compose}, "/w/shop", true},
+		{Service{Name: "mono", Kind: Compose}, "/w/mono", true},
+		{Service{Name: "elsewhere", Kind: Compose}, "", false},
+		{Service{Name: "twin", Kind: Compose}, "", false},
+		{Service{Name: "shop", Kind: Container}, "", false},
+	}
+	var services []Service
+	for _, tt := range tests {
+		services = append(services, tt.service)
 	}
 	markProjects(services, processes, "/home/u")
-	want := []Service{
-		{Name: "shop", Project: "/w/shop", EditorOpen: true},
-		{Name: "web", Project: "/w/mono/apps/web", EditorOpen: true},
-		{Name: "api", Project: "/w/api"},
-		{Name: "root"},
-		{Name: "home"},
-		{Name: "shop", Project: "/w/shop", EditorOpen: true},
-		{Name: "elsewhere"},
-	}
-	for i := range want {
-		if services[i].Project != want[i].Project || services[i].EditorOpen != want[i].EditorOpen {
-			t.Errorf("%s: got project %q open %v, want %q %v", want[i].Name, services[i].Project, services[i].EditorOpen, want[i].Project, want[i].EditorOpen)
+	for i, tt := range tests {
+		if got := services[i]; got.Project != tt.project || got.EditorOpen != tt.open {
+			t.Errorf("%+v: got project %q open %v, want %q %v", tt.service, got.Project, got.EditorOpen, tt.project, tt.open)
 		}
-	}
-}
-
-func TestDirNamedRefusesAmbiguousNames(t *testing.T) {
-	isProject := func(dir string) bool { return dir != "/" }
-	if got := dirNamed("app", []string{"/a/app", "/a/app/src"}, isProject); got != "/a/app" {
-		t.Fatalf("one directory: got %q", got)
-	}
-	if got := dirNamed("app", []string{"/a/app", "/b/app"}, isProject); got != "" {
-		t.Fatalf("two directories named app: got %q", got)
 	}
 }

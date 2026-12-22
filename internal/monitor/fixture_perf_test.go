@@ -4,201 +4,145 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 )
 
-// The workload shape is the contract documented in benchmarks/README.md;
-// these numbers and that table change together.
-const (
-	controlledProcesses = 200
-	controlledListeners = 20
-	recognizedProcs     = 3  // processes owning the recognized listeners
-	recognizedListeners = 10 // listeners shared among recognizedProcs
-	otherListeners      = 5  // listeners owned by unrecognized processes
-	sharedListeners     = 1  // one inode held by two processes; must be omitted
-	unownedListeners    = 4  // no process links them
-)
+// fakeProc is a /proc tree that never reads the host.
+type fakeProc struct {
+	tb   testing.TB
+	root string
+}
 
-// sharedOwnerIndexes are fixture process indexes of the two processes that
-// hold the shared listener between them.
-var sharedOwnerIndexes = []int{20, 21}
-
-func fixturePID(i int) int { return 1000 + i }
-
-// controlledProc creates a fixed workload without inspecting the host.
-func controlledProc(tb testing.TB) string {
+func newProc(tb testing.TB) fakeProc {
 	tb.Helper()
-	root := tb.TempDir()
-	write := func(path, value string) {
-		tb.Helper()
-		if err := os.WriteFile(path, []byte(value), 0644); err != nil {
-			tb.Fatal(err)
-		}
+	p := fakeProc{tb, tb.TempDir()}
+	p.write("net/tcp", "header\n")
+	p.write("net/tcp6", "header\n")
+	return p
+}
+
+func (p fakeProc) write(path, value string) {
+	p.tb.Helper()
+	path = filepath.Join(p.root, path)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		p.tb.Fatal(err)
 	}
-	link := func(target, path string) {
-		tb.Helper()
-		if err := os.Symlink(target, path); err != nil {
-			tb.Fatal(err)
-		}
+	if err := os.WriteFile(path, []byte(value), 0o644); err != nil {
+		p.tb.Fatal(err)
 	}
-	if err := os.Mkdir(filepath.Join(root, "net"), 0755); err != nil {
+}
+
+func (p fakeProc) link(target, path string) {
+	p.tb.Helper()
+	path = filepath.Join(p.root, path)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		p.tb.Fatal(err)
+	}
+	if err := os.Symlink(target, path); err != nil {
+		p.tb.Fatal(err)
+	}
+}
+
+// listen writes one table whose sockets have inodes 5000, 5001, …
+func (p fakeProc) listen(table string, ports ...int) {
+	p.tb.Helper()
+	address := "0100007F"
+	if table == "tcp6" {
+		address = "00000000000000000000000001000000"
+	}
+	var b strings.Builder
+	b.WriteString("header\n")
+	for i, port := range ports {
+		fmt.Fprintf(&b, "%d: %s:%04X 00000000:0000 0A 00000000:00000000 00:00000000 00000000 1000 0 %d\n", i, address, port, 5000+i)
+	}
+	p.write("net/"+table, b.String())
+}
+
+func (p fakeProc) process(pid, parent, start int, cwd, cmdline string, inodes ...int) {
+	p.tb.Helper()
+	base := fmt.Sprint(pid)
+	p.write(base+"/stat", fmt.Sprintf("%d (a (b) c) S %d 1 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 %d 0", pid, parent, start))
+	p.write(base+"/cmdline", strings.ReplaceAll(cmdline, " ", "\x00")+"\x00")
+	p.link(cwd, base+"/cwd")
+	for fd := 3; fd < 10; fd++ {
+		p.link("/dev/null", fmt.Sprintf("%s/fd/%d", base, fd))
+	}
+	for i, inode := range inodes {
+		p.link(fmt.Sprintf("socket:[%d]", inode), fmt.Sprintf("%s/fd/%d", base, 20+i))
+	}
+}
+
+func mustScan(tb testing.TB, p fakeProc, containers []container) []Service {
+	tb.Helper()
+	services, err := scan(p.root, os.Getuid(), "/home/u", containers)
+	if err != nil {
 		tb.Fatal(err)
 	}
-	var tcp strings.Builder
-	tcp.WriteString("header\n")
-	for i := 0; i < controlledListeners; i++ {
-		fmt.Fprintf(&tcp, "%d: 0100007F:%04X 00000000:0000 0A 00000000:00000000 00:00000000 00000000 1000 0 %d\n", i, 3000+i, 5000+i)
+	return services
+}
+
+// controlledProc is the workload documented in benchmarks/README.md; the two
+// change together.
+func controlledProc(tb testing.TB) fakeProc {
+	tb.Helper()
+	p := newProc(tb)
+	ports := make([]int, 20)
+	for i := range ports {
+		ports[i] = 3000 + i
 	}
-	for i := 0; i < controlledProcesses; i++ {
-		pid := 1000 + i
-		base := filepath.Join(root, fmt.Sprint(pid))
-		if err := os.MkdirAll(filepath.Join(base, "fd"), 0755); err != nil {
-			tb.Fatal(err)
+	p.listen("tcp", ports...)
+	inodes := map[int][]int{}
+	for i := range 10 { // three recognized servers share ten listeners
+		inodes[i%3] = append(inodes[i%3], 5000+i)
+	}
+	for i := 10; i < 15; i++ { // five listeners of unrecognized processes
+		inodes[i] = []int{5000 + i}
+	}
+	inodes[20], inodes[21] = []int{5015}, []int{5015} // one shared listener
+	for i := range 200 {
+		cmdline := "unrecognized"
+		if i < 3 || i == 20 || i == 21 {
+			cmdline = "python3 -m http.server"
 		}
-		write(filepath.Join(base, "stat"), fmt.Sprintf("%d (proc) S 1 1 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 %d 0", pid, pid))
-		cmd := "unrecognized\x00"
-		if i < recognizedProcs || slices.Contains(sharedOwnerIndexes, i) {
-			cmd = "python3\x00-m\x00http.server\x00"
-		}
-		write(filepath.Join(base, "cmdline"), cmd)
-		link(root, filepath.Join(base, "cwd"))
-		for fd := 3; fd < 10; fd++ {
-			link("/dev/null", filepath.Join(base, "fd", fmt.Sprint(fd)))
-		}
+		p.process(1000+i, 1, 1000+i, p.root, cmdline, inodes[i]...)
 	}
-	for i := 0; i < recognizedListeners; i++ {
-		pid := fixturePID(i % recognizedProcs)
-		link(fmt.Sprintf("socket:[%d]", 5000+i), filepath.Join(root, fmt.Sprint(pid), "fd", fmt.Sprint(20+i)))
-	}
-	for i := recognizedListeners; i < recognizedListeners+otherListeners; i++ {
-		pid := fixturePID(i)
-		link(fmt.Sprintf("socket:[%d]", 5000+i), filepath.Join(root, fmt.Sprint(pid), "fd", "20"))
-	}
-	sharedInode := 5000 + recognizedListeners + otherListeners
-	for _, index := range sharedOwnerIndexes {
-		link(fmt.Sprintf("socket:[%d]", sharedInode), filepath.Join(root, fmt.Sprint(fixturePID(index)), "fd", "20"))
-	}
-	write(filepath.Join(root, "net", "tcp"), tcp.String())
-	write(filepath.Join(root, "net", "tcp6"), "header\n")
-	return root
+	return p
 }
 
 func controlledContainers() []container {
 	var containers []container
 	for _, project := range []string{"alpha", "beta"} {
 		for i := 1; i <= 3; i++ {
-			containers = append(containers, container{
-				ID:     fmt.Sprintf("%s-%d", project, i),
-				Names:  []string{fmt.Sprintf("/%s-%d", project, i)},
-				Labels: map[string]string{"com.docker.compose.project": project},
-			})
+			id := fmt.Sprintf("%s-%d", project, i)
+			containers = append(containers, container{ID: id, Names: []string{"/" + id}, Labels: map[string]string{"com.docker.compose.project": project}})
 		}
 	}
 	return append(containers,
-		container{ID: "standalone-a", Names: []string{"/standalone-a"}, Labels: map[string]string{}},
-		container{ID: "standalone-b", Names: []string{"/standalone-b"}, Labels: map[string]string{}},
+		container{ID: "standalone-a", Names: []string{"/standalone-a"}},
+		container{ID: "standalone-b", Names: []string{"/standalone-b"}},
 	)
 }
 
 func TestControlledWorkload(t *testing.T) {
-	root := controlledProc(t)
-	if processes := readProcesses(root, os.Getuid()); len(processes) != controlledProcesses {
-		t.Fatalf("processes: got %d, want %d", len(processes), controlledProcesses)
+	kinds := map[Kind]int{}
+	ports := 0
+	for _, s := range mustScan(t, controlledProc(t), controlledContainers()) {
+		kinds[s.Kind]++
+		ports += len(s.Ports)
 	}
-	listeners, err := readListeners(root)
-	if err != nil || len(listeners) != controlledListeners {
-		t.Fatalf("listeners: %d, error: %v", len(listeners), err)
+	if kinds[Server] != 3 || kinds[Listener] != 5 || kinds[Compose] != 2 || kinds[Container] != 2 {
+		t.Errorf("services by kind: %v", kinds)
 	}
-	owners := processOwners(root, os.Getuid(), listeners)
-	if len(owners) != recognizedListeners+otherListeners || owners["5000"].Name != "Python HTTP server" {
-		t.Fatalf("unexpected owners: %#v", owners)
-	}
-	if _, ok := owners["5015"]; ok {
-		t.Fatal("shared listener was attributed to one process")
-	}
-	containers := controlledContainers()
-	if len(containers) != 8 {
-		t.Fatalf("containers: got %d, want 8", len(containers))
-	}
-	services := collect(listeners, owners, containers)
-	if len(services) != 12 {
-		t.Fatalf("got %d services, want 12", len(services))
-	}
-	var local, other, compose, standalone int
-	for _, service := range services {
-		switch {
-		case !service.Docker && service.Known:
-			local++
-		case !service.Docker:
-			other++
-		case len(service.Members) == 3:
-			compose++
-		case service.ContainerID != "":
-			standalone++
-		}
-	}
-	if local != 3 || other != otherListeners || compose != 2 || standalone != 2 {
-		t.Fatalf("services: local=%d other=%d compose=%d standalone=%d", local, other, compose, standalone)
-	}
-}
-
-func TestListenerIndexPreservesSharedOwnership(t *testing.T) {
-	root := controlledProc(t)
-	id := strings.Repeat("a", 64)
-	if err := os.WriteFile(filepath.Join(root, "1000", "cgroup"), []byte("0::/docker/"+id+"\n"), 0644); err != nil {
-		t.Fatal(err)
-	}
-	listeners := []listener{{inode: "5000"}, {inode: "5015"}}
-	owners := processOwners(root, os.Getuid(), listeners)
-	if len(owners) != 1 || owners["5000"].PID != 1000 || owners["5000"].ContainerID != id {
-		t.Fatalf("unexpected owners: %#v", owners)
-	}
-}
-
-func TestCatalogDistinctCandidates(t *testing.T) {
-	entries := []signature{
-		{entrypoint: "/not-a-match", executables: []string{"other"}},
-		{entrypoint: "/node_modules/vite/bin/vite.js", name: "Vite", executables: []string{"node"}, commands: []string{"dev"}},
-	}
-	if got := matchCatalog([]string{"node", "node_modules/vite/bin/vite.js", "dev"}, t.TempDir(), entries); got != "Vite" {
-		t.Fatalf("got %q, want Vite", got)
+	if ports != 15 {
+		t.Errorf("got %d ports, want 15: the shared and unowned listeners must be left out", ports)
 	}
 }
 
 func BenchmarkControlledWorkload(b *testing.B) {
-	root := controlledProc(b)
-	containers := controlledContainers()
-	processes := readProcesses(root, os.Getuid())
-	listeners, err := readListeners(root)
-	if err != nil {
-		b.Fatal(err)
-	}
-	for _, tc := range []struct {
-		name string
-		run  func()
-	}{
-		{"Listeners", func() {
-			if _, err := readListeners(root); err != nil {
-				b.Fatal(err)
-			}
-		}},
-		{"Processes", func() { readProcesses(root, os.Getuid()) }},
-		{"AssociateSockets", func() { associateSockets(root, processes, listeners) }},
-		{"Discovery", func() {
-			listeners, err := readListeners(root)
-			if err != nil {
-				b.Fatal(err)
-			}
-			collect(listeners, processOwners(root, os.Getuid(), listeners), containers)
-		}},
-	} {
-		b.Run(tc.name, func(b *testing.B) {
-			b.ReportAllocs()
-			for i := 0; i < b.N; i++ {
-				tc.run()
-			}
-		})
+	proc, containers := controlledProc(b), controlledContainers()
+	b.ReportAllocs()
+	for b.Loop() {
+		mustScan(b, proc, containers)
 	}
 }
