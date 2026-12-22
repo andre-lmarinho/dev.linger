@@ -5,7 +5,7 @@
   <project_license>MIT</project_license>
 
   <name>DevLinger</name>
-  <summary>Monitor and stop local development services from your Linux system tray</summary>
+  <summary>@SUMMARY@</summary>
 
   <description>
     <p>

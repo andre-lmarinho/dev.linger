@@ -2,9 +2,7 @@
 # Exercises every package layout locally and compares it with the canonical
 # tree from stage-install.sh. It does not publish, tag or use production keys.
 set -euo pipefail
-
-root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-source "$root/metadata.sh"
+source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 version=$(<"$root/VERSION")
 
 for command in go dpkg-deb diff find sed; do
@@ -27,9 +25,7 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
 cd "$root"
-CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
-  go build -trimpath -ldflags='-s -w' -o "$tmp/devlinger" .
-
+scripts/build-binary.sh "$tmp/devlinger"
 "$root/scripts/stage-install.sh" system "$tmp/expected-system" "$tmp/devlinger"
 "$root/scripts/stage-install.sh" appdir "$tmp/expected-appdir" "$tmp/devlinger"
 
@@ -70,22 +66,18 @@ compare_tree "$tmp/expected-system" "$tmp/nfpm-root" nFPM
 
 # AUR: generate and execute the actual PKGBUILD package() function.
 mkdir -p "$tmp/aur/src" "$tmp/aur/pkg"
-mkdir "$tmp/aur/src/dev.linger-$version"
-cp -a "$root/." "$tmp/aur/src/dev.linger-$version/"
+mkdir "$tmp/aur/src/${REPO_URL##*/}-$version"
+cp -a "$root/." "$tmp/aur/src/${REPO_URL##*/}-$version/"
 rm -rf \
-  "$tmp/aur/src/dev.linger-$version/.git" \
-  "$tmp/aur/src/dev.linger-$version/devlinger" \
-  "$tmp/aur/src/dev.linger-$version/dist"
-sed \
-  -e "s/@VERSION@/$version/g" \
-  -e 's/@SHA256@/not-used-by-layout-test/g' \
-  -e "s|@REPO_URL@|$REPO_URL|g" \
-  "$root/packaging/aur/PKGBUILD.in" > "$tmp/aur/PKGBUILD"
+  "$tmp/aur/src/${REPO_URL##*/}-$version/.git" \
+  "$tmp/aur/src/${REPO_URL##*/}-$version/devlinger" \
+  "$tmp/aur/src/${REPO_URL##*/}-$version/dist"
+expand packaging/aur/PKGBUILD.in "VERSION=$version" SHA256=not-used-by-layout-test > "$tmp/aur/PKGBUILD"
 (
   srcdir="$tmp/aur/src"
   pkgdir="$tmp/aur/pkg"
   source "$tmp/aur/PKGBUILD"
-  cp "$tmp/devlinger" "$srcdir/dev.linger-$version/devlinger"
+  cp "$tmp/devlinger" "$srcdir/${REPO_URL##*/}-$version/devlinger"
   package
 )
 compare_tree "$tmp/expected-system" "$tmp/aur/pkg" AUR

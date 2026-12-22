@@ -1,35 +1,18 @@
 #!/usr/bin/env bash
+# Generates the PKGBUILD of a published release.
 set -euo pipefail
+source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 
-root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-source "$root/metadata.sh"
+version="${1:?Usage: $0 VERSION}"
+check_version "$version"
 
-version="${1:?Usage: scripts/build-aur.sh VERSION}"
+checksum=$(
+  curl --fail --location --retry 3 "$REPO_URL/archive/refs/tags/v$version.tar.gz" |
+    sha256sum | cut -d ' ' -f 1
+)
 
-if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-  echo "Invalid version: $version" >&2
-  exit 1
-fi
-
-url="${REPO_URL}/archive/refs/tags/v${version}.tar.gz"
-
-tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
-
-curl --fail --location --retry 3 \
-  --output "$tmp/source.tar.gz" \
-  "$url"
-
-checksum=$(sha256sum "$tmp/source.tar.gz" | cut -d ' ' -f 1)
-
-mkdir -p dist/aur
-
-sed \
-  -e "s/@VERSION@/$version/g" \
-  -e "s/@SHA256@/$checksum/g" \
-  -e "s|@REPO_URL@|$REPO_URL|g" \
-  packaging/aur/PKGBUILD.in > dist/aur/PKGBUILD
-
-bash -n dist/aur/PKGBUILD
+mkdir -p "$root/dist/aur"
+expand packaging/aur/PKGBUILD.in "VERSION=$version" "SHA256=$checksum" > "$root/dist/aur/PKGBUILD"
+bash -n "$root/dist/aur/PKGBUILD"
 
 echo "Generated PKGBUILD for v$version"

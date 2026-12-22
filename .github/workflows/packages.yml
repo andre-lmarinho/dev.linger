@@ -58,12 +58,7 @@ jobs:
           go-version-file: go.mod
 
       - name: Build binary
-        run: |
-          mkdir -p dist
-
-          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
-            go build -trimpath -ldflags="-s -w" \
-            -o dist/devlinger .
+        run: scripts/build-binary.sh dist/devlinger
 
       - name: Install nFPM
         run: |
@@ -117,13 +112,13 @@ jobs:
         run: |
           set -euo pipefail
 
-          . metadata.sh
+          source scripts/common.sh
 
           mkdir -p /tmp/devlinger-aur
 
           tar \
             --exclude=.git \
-            --transform='s|^\./|dev.linger-0.0.0/|' \
+            --transform="s|^\./|${REPO_URL##*/}-0.0.0/|" \
             -czf /tmp/devlinger-aur/devlinger-0.0.0.tar.gz \
             .
 
@@ -131,12 +126,9 @@ jobs:
             /tmp/devlinger-aur/devlinger-0.0.0.tar.gz |
             cut -d ' ' -f 1)
 
-          sed \
-            -e 's/@VERSION@/0.0.0/g' \
-            -e "s/@SHA256@/$checksum/g" \
-            -e "s|@REPO_URL@|$REPO_URL|g" \
-            -e 's|source=.*|source=("devlinger-0.0.0.tar.gz")|' \
-            packaging/aur/PKGBUILD.in \
+          # makepkg uses a source archive already in its directory instead of
+          # downloading the release.
+          expand packaging/aur/PKGBUILD.in VERSION=0.0.0 "SHA256=$checksum" \
             > /tmp/devlinger-aur/PKGBUILD
 
       - name: Build Arch package
@@ -169,12 +161,7 @@ jobs:
           go-version-file: go.mod
 
       - name: Build binary
-        run: |
-          mkdir -p dist
-
-          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
-            go build -trimpath -ldflags="-s -w" \
-            -o dist/devlinger .
+        run: scripts/build-binary.sh dist/devlinger
 
       - name: Prepare AppDir
         run: bash scripts/build-appdir.sh
