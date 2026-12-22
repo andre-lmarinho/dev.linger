@@ -324,6 +324,21 @@ func iconName(active bool) string {
 	return "devlinger-idle-symbolic"
 }
 
+// Without an index.theme, hosts that search only IconThemePath (GNOME's
+// AppIndicator extension) skip hicolor/scalable/status and fall back to
+// IconPixmap.
+const iconThemeIndex = `[Icon Theme]
+Name=Hicolor
+Directories=scalable/status
+
+[scalable/status]
+Size=16
+MinSize=8
+MaxSize=512
+Type=Scalable
+Context=Status
+`
+
 // Tray hosts load icons by name from a theme path, so they must be on disk.
 func writeIcons() (string, error) {
 	base := os.Getenv("XDG_RUNTIME_DIR")
@@ -347,6 +362,10 @@ func writeIcons() (string, error) {
 		if err := os.WriteFile(filepath.Join(dir, e.Name()), data, 0o600); err != nil {
 			return "", err
 		}
+	}
+	index := filepath.Join(root, "hicolor", "index.theme")
+	if err := os.WriteFile(index, []byte(iconThemeIndex), 0o600); err != nil {
+		return "", err
 	}
 	return root, nil
 }

@@ -176,6 +176,10 @@ func TestWriteIcons(t *testing.T) {
 			t.Error(err)
 		}
 	}
+	// GNOME's AppIndicator extension needs it to find the SVGs by name.
+	if _, err := os.Stat(filepath.Join(root, "hicolor", "index.theme")); err != nil {
+		t.Error(err)
+	}
 }
 
 func TestStandaloneContainersShareAGroup(t *testing.T) {
