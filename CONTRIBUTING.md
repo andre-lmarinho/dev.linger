@@ -9,7 +9,8 @@ go vet ./...
 
 The tray tests need their own session bus, which `dbus-run-session` provides.
 
-After installing nFPM v2.43.0, test the DEB, RPM, AUR, and AppImage layouts:
+Check that the DEB, RPM, and AUR packages install the same files (the first run
+downloads nFPM):
 
 ```sh
 scripts/test-package-layouts.sh

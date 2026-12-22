@@ -1,6 +1,5 @@
 # DevLinger's identity: the single source for every script, template and
 # workflow. internal/app compiles the AppID in and its test compares the two.
-# The packaging/linux icon file name embeds the AppID: rename it with it.
 APPID=io.github.devlinger.DevLinger
 SUMMARY='Monitor and stop local development services from the Linux system tray'
 MAINTAINER='DevLinger contributors'

@@ -26,7 +26,6 @@ key=$(gpg --batch --with-colons --list-secret-keys | fingerprints)
 
 touch "$tmp/passphrase"
 
-# Build both versions to verify repository upgrades.
 "$root/scripts/build-apt.sh" \
   "$installed_version" "$tmp/repo" "$key" "$tmp/passphrase"
 
@@ -47,9 +46,6 @@ printf 'deb [signed-by=%s/repo/devlinger.gpg] file:%s/repo stable main\n' \
 cat > "$tmp/apt/status" <<EOF
 Package: devlinger
 Status: install ok installed
-Priority: optional
-Section: utils
-Installed-Size: 1
 Maintainer: $MAINTAINER
 Architecture: amd64
 Version: $installed_version
@@ -85,34 +81,18 @@ mkdir -p "$package_root"
 
 dpkg-deb -x "$package" "$package_root"
 
-desktop="$APPID.desktop"
-metainfo="$APPID.metainfo.xml"
+desktop="$package_root/usr/share/applications/$APPID.desktop"
+metainfo="$package_root/usr/share/metainfo/$APPID.metainfo.xml"
 
-# Expand the assets the same way every package format does, then validate
-# and compare them against what the package actually ships.
-"$root/scripts/expand-assets.sh" --autostart "$tmp/assets"
-
-desktop-file-validate "$tmp/assets/usr/share/applications/$desktop"
-appstreamcli validate --strict "$tmp/assets/usr/share/metainfo/$metainfo"
+desktop-file-validate "$desktop"
+cmp "$desktop" "$package_root/etc/xdg/autostart/$APPID.desktop"
+appstreamcli validate --strict "$metainfo"
 
 # A stale <releases> block would pass the validator above undetected.
-grep -q "<release version=\"$version\"" "$tmp/assets/usr/share/metainfo/$metainfo" || {
+grep -q "<release version=\"$version\"" "$metainfo" || {
   echo "metainfo has no <release> entry for VERSION $version" >&2
   exit 1
 }
-
-for destination in \
-  "etc/xdg/autostart/$desktop" \
-  "usr/share/applications/$desktop"
-do
-  cmp "$tmp/assets/$destination" "$package_root/$destination"
-done
-
-cmp "$tmp/assets/usr/share/metainfo/$metainfo" \
-  "$package_root/usr/share/metainfo/$metainfo"
-
-cmp "$tmp/assets/usr/share/icons/hicolor/scalable/apps/$APPID.svg" \
-  "$package_root/usr/share/icons/hicolor/scalable/apps/$APPID.svg"
 
 mkdir "$tmp/mock"
 

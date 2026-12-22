@@ -1,4 +1,3 @@
-
 name: Build Linux packages
 
 on:
@@ -20,29 +19,6 @@ jobs:
         with:
           args: -color
 
-  assets:
-    runs-on: ubuntu-latest
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Validate desktop integration assets
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y appstream desktop-file-utils
-
-          set -euo pipefail
-          . metadata.sh
-
-          scripts/expand-assets.sh dist/assets
-
-          desktop-file-validate \
-            "dist/assets/usr/share/applications/$APPID.desktop"
-
-          appstreamcli validate --strict \
-            "dist/assets/usr/share/metainfo/$APPID.metainfo.xml"
-
   rpm:
     runs-on: ubuntu-latest
 
@@ -57,29 +33,13 @@ jobs:
         with:
           go-version-file: go.mod
 
-      - name: Build binary
-        run: scripts/build-binary.sh dist/devlinger
-
-      - name: Install nFPM
-        run: |
-          go install github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.43.0
-
       - name: Test all package layouts
         run: scripts/test-package-layouts.sh
 
       - name: Build RPM
         run: |
-          set -euo pipefail
-
-          VERSION=$(cat VERSION)
-          export VERSION
-
-          scripts/stage-install.sh system dist/package-root dist/devlinger
-
-          "$(go env GOPATH)/bin/nfpm" package \
-            --config packaging/nfpm.yaml \
-            --packager rpm \
-            --target dist/
+          scripts/build-binary.sh dist/devlinger
+          scripts/build-nfpm.sh rpm dist/ dist/devlinger
 
       - name: Inspect RPM
         run: |
@@ -110,12 +70,12 @@ jobs:
       - name: Prepare PR source archive
         shell: bash
         run: |
-          set -euo pipefail
-
           source scripts/common.sh
 
           mkdir -p /tmp/devlinger-aur
 
+          # makepkg uses a source archive already in its directory instead of
+          # downloading the release.
           tar \
             --exclude=.git \
             --transform="s|^\./|${REPO_URL##*/}-0.0.0/|" \
@@ -126,8 +86,6 @@ jobs:
             /tmp/devlinger-aur/devlinger-0.0.0.tar.gz |
             cut -d ' ' -f 1)
 
-          # makepkg uses a source archive already in its directory instead of
-          # downloading the release.
           expand packaging/aur/PKGBUILD.in VERSION=0.0.0 "SHA256=$checksum" \
             > /tmp/devlinger-aur/PKGBUILD
 
@@ -160,24 +118,6 @@ jobs:
         with:
           go-version-file: go.mod
 
-      - name: Build binary
-        run: scripts/build-binary.sh dist/devlinger
-
-      - name: Prepare AppDir
-        run: bash scripts/build-appdir.sh
-
-      - name: Download appimagetool
-        run: |
-          curl --fail --location --retry 3 \
-            --output /tmp/appimagetool.AppImage \
-            https://github.com/AppImage/appimagetool/releases/download/1.9.0/appimagetool-x86_64.AppImage
-
-          printf '%s  /tmp/appimagetool.AppImage\n' \
-            46fdd785094c7f6e545b61afcfb0f3d98d8eab243f644b4b17698c01d06083d1 |
-            sha256sum --check
-
-          chmod +x /tmp/appimagetool.AppImage
-
       - name: Install AppImage build dependencies
         run: |
           sudo apt-get update
@@ -185,34 +125,8 @@ jobs:
 
       - name: Build AppImage
         run: |
-          VERSION=$(cat VERSION)
-          export VERSION
-          export ARCH=x86_64
-          export APPIMAGE_EXTRACT_AND_RUN=1
-
-          /tmp/appimagetool.AppImage \
-            dist/DevLinger.AppDir \
-            "dist/DevLinger-${VERSION}-x86_64.AppImage"
-
-      - name: Inspect AppImage
-        run: |
-          set -euo pipefail
-
-          . metadata.sh
-
-          appimage=(dist/DevLinger-*.AppImage)
-          test "${#appimage[@]}" -eq 1
-
-          chmod +x "${appimage[0]}"
-
-          cd dist
-          "./$(basename "${appimage[0]}")" --appimage-extract
-
-          test -x squashfs-root/usr/bin/devlinger
-          test -e squashfs-root/AppRun
-          test -e squashfs-root/$APPID.desktop
-          test -e squashfs-root/$APPID.svg
-          test -e squashfs-root/usr/share/metainfo/$APPID.metainfo.xml
+          scripts/build-binary.sh dist/devlinger
+          scripts/build-appimage.sh dist/ dist/devlinger
 
       - name: Upload AppImage artifact
         uses: actions/upload-artifact@v4

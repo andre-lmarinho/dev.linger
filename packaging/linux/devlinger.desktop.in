@@ -3,6 +3,6 @@ Type=Application
 Name=DevLinger
 Icon=@APPID@
 Comment=@SUMMARY@
-Exec=/usr/bin/devlinger
+Exec=@EXEC@
 Terminal=false
 Categories=System;Monitor;
