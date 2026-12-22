@@ -2,7 +2,7 @@
 Type=Application
 Name=DevLinger
 Icon=@APPID@
-Comment=Monitor and stop local development services from the Linux system tray
+Comment=@SUMMARY@
 Exec=/usr/bin/devlinger
 Terminal=false
 Categories=System;Monitor;

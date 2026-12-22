@@ -1,28 +1,19 @@
 #!/usr/bin/env bash
 set -euo pipefail
+source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 
 version=$1
 repo=$2
 key=$3
 passphrase_file=$4
-[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-
-root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-source "$root/metadata.sh"
-
 mkdir -p "$repo/pool" "$repo/dists/stable/main/binary-amd64"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
-cd "$root"
-CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
-  go build -trimpath -ldflags='-s -w' \
-  -o "$tmp/devlinger" .
-
+"$root/scripts/build-binary.sh" "$tmp/devlinger"
 "$root/scripts/build-deb.sh" \
   "$version" "$repo/pool/devlinger_${version}_amd64.deb" "$tmp/devlinger"
-sed -e "s|@PAGES_URL@|$PAGES_URL|g" -e "s|@GPG_FINGERPRINT@|$GPG_FINGERPRINT|g" \
-  "$root/scripts/install.sh.in" > "$repo/install.sh"
+expand scripts/install.sh.in > "$repo/install.sh"
 (
   cd "$repo"
   dpkg-scanpackages --multiversion pool /dev/null > dists/stable/main/binary-amd64/Packages

@@ -1,9 +1,9 @@
-# DevLinger identity values. This file is the single source of truth for the
-# AppID, the project URLs and the APT signing key fingerprint: every
-# packaging script, GitHub workflow and the Go guard test
-# (internal/app) read it from here. The packaging/linux asset filenames
-# embed the AppID and must be renamed alongside any change to it.
+# DevLinger's identity: the single source for every script, template and
+# workflow. internal/app compiles the AppID in and its test compares the two.
+# The packaging/linux icon file name embeds the AppID: rename it with it.
 APPID=io.github.devlinger.DevLinger
+SUMMARY='Monitor and stop local development services from the Linux system tray'
+MAINTAINER='DevLinger contributors'
 
 REPO_URL=https://github.com/andre-lmarinho/dev.linger
 PAGES_URL=https://andre-lmarinho.github.io/dev.linger

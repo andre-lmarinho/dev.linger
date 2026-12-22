@@ -1,8 +1,7 @@
-
 pkgname=devlinger
 pkgver=@VERSION@
 pkgrel=1
-pkgdesc='Monitor and stop local development services from the Linux system tray'
+pkgdesc='@SUMMARY@'
 arch=('x86_64')
 url='@REPO_URL@'
 license=('MIT')
@@ -10,17 +9,18 @@ makedepends=('go')
 source=("${pkgname}-${pkgver}.tar.gz::${url}/archive/refs/tags/v${pkgver}.tar.gz")
 sha256sums=('@SHA256@')
 
+# GitHub names the archive directory after the repository.
+_source="${url##*/}-${pkgver}"
+
 build() {
-  cd "${srcdir}/dev.linger-${pkgver}"
+  cd "${srcdir}/${_source}"
 
   export GOPATH="${srcdir}/gopath"
-  CGO_ENABLED=0 go build -trimpath \
-    -ldflags='-s -w' \
-    -o devlinger .
+  ./scripts/build-binary.sh devlinger
 }
 
 package() {
-  cd "${srcdir}/dev.linger-${pkgver}"
+  cd "${srcdir}/${_source}"
 
   ./scripts/stage-install.sh system "${pkgdir}" ./devlinger
 }

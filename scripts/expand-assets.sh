@@ -4,6 +4,7 @@
 # --autostart to also install the autostart entry (DEB and AUR packages;
 # AppImages must not ship an autostart pointing at /usr/bin).
 set -euo pipefail
+source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 
 dest=
 autostart=false
@@ -19,21 +20,13 @@ if [[ -z "$dest" ]]; then
   exit 1
 fi
 
-root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-source "$root/metadata.sh"
-
-expand() {
-  sed -e "s|@APPID@|$APPID|g" -e "s|@REPO_URL@|$REPO_URL|g" \
-    "$root/packaging/linux/$1"
-}
-
 mkdir -p \
   "$dest/usr/share/applications" \
   "$dest/usr/share/metainfo" \
   "$dest/usr/share/icons/hicolor/scalable/apps"
 
-expand devlinger.desktop.in > "$dest/usr/share/applications/$APPID.desktop"
-expand devlinger.metainfo.xml.in > "$dest/usr/share/metainfo/$APPID.metainfo.xml"
+expand packaging/linux/devlinger.desktop.in > "$dest/usr/share/applications/$APPID.desktop"
+expand packaging/linux/devlinger.metainfo.xml.in > "$dest/usr/share/metainfo/$APPID.metainfo.xml"
 install -m 644 "$root/packaging/linux/$APPID.svg" \
   "$dest/usr/share/icons/hicolor/scalable/apps/$APPID.svg"
 

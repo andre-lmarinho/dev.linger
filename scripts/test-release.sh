@@ -1,20 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
-
-root=$(git rev-parse --show-toplevel)
-set -a
-source "$root/metadata.sh"
-set +a
+source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
-# Validate the repository's explicit release version.
 version=$(<"$root/VERSION")
-
-if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-  echo "Invalid VERSION: $version" >&2
-  exit 1
-fi
+check_version "$version"
 
 # Use a fixed historical version to test an actual APT upgrade.
 installed_version="0.1.0"
@@ -31,10 +22,7 @@ gpg --batch --passphrase '' \
   --quick-generate-key 'DevLinger test <test@example.org>' \
   ed25519 sign 1d >/dev/null 2>&1
 
-key=$(
-  gpg --batch --with-colons --list-secret-keys |
-    awk -F: '$1 == "fpr" { print $10; exit }'
-)
+key=$(gpg --batch --with-colons --list-secret-keys | fingerprints)
 
 touch "$tmp/passphrase"
 
@@ -62,10 +50,10 @@ Status: install ok installed
 Priority: optional
 Section: utils
 Installed-Size: 1
-Maintainer: DevLinger contributors
+Maintainer: $MAINTAINER
 Architecture: amd64
 Version: $installed_version
-Description: Monitor and stop local development services from the Linux system tray
+Description: $SUMMARY
 EOF
 
 opts=(
@@ -141,7 +129,7 @@ EOF
 
 cat > "$tmp/mock/gpg" <<'EOF'
 #!/bin/sh
-printf 'pub:::::::::\nfpr:::::::::%s:\n' "${TEST_FINGERPRINT:-$GPG_FINGERPRINT}"
+printf 'pub:::::::::\nfpr:::::::::%s:\n' "$TEST_FINGERPRINT"
 EOF
 
 cat > "$tmp/mock/sudo" <<'EOF'
@@ -161,6 +149,7 @@ EOF
 
 chmod +x "$tmp/mock/"*
 
+export TEST_FINGERPRINT="$GPG_FINGERPRINT"
 export TEST_SUDO_LOG="$tmp/sudo.log"
 export TEST_LAUNCH_LOG="$tmp/launch.log"
 

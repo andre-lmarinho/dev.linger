@@ -40,7 +40,8 @@ For other distributions, the
 [latest release](https://github.com/andre-lmarinho/dev.linger/releases/latest)
 has a DEB, an RPM, an AppImage, and `SHA256SUMS`. Remove the RPM with
 `sudo rpm -e devlinger`. The AUR package is not published yet; Arch users can
-build it from [`packaging/aur`](packaging/aur).
+run `scripts/build-aur.sh VERSION` with a released version, then `makepkg` in
+`dist/aur`.
 
 To build from source you need Go 1.27.3 or later:
 

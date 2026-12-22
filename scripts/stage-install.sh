@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Builds the complete install tree consumed by every package format.
 set -euo pipefail
+source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 
 mode="${1:?Usage: $0 system|appdir DESTDIR BINARY}"
 dest="${2:?Usage: $0 system|appdir DESTDIR BINARY}"
@@ -14,9 +15,6 @@ if [[ ! -f "$binary" ]]; then
   echo "Binary not found: $binary" >&2
   exit 1
 fi
-
-root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-source "$root/metadata.sh"
 
 rm -rf "$dest"
 mkdir -p "$dest/usr/bin" "$dest/usr/share/licenses/devlinger"

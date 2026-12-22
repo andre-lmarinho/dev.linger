@@ -1,28 +1,27 @@
 #!/usr/bin/env bash
+# Builds the DEB of the APT repository. It runs with the signing key in reach,
+# so it uses dpkg-deb and no downloaded tool.
 set -euo pipefail
+source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 
-version="${1:?Usage: $0 VERSION OUTPUT BINARY}"
-output="${2:?Usage: $0 VERSION OUTPUT BINARY}"
-binary="${3:?Usage: $0 VERSION OUTPUT BINARY}"
+usage="Usage: $0 VERSION OUTPUT BINARY"
+version="${1:?$usage}"
+output="${2:?$usage}"
+binary="${3:?$usage}"
+check_version "$version"
 
-if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-  echo "Invalid version: $version" >&2
-  exit 1
-fi
-
-root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
 "$root/scripts/stage-install.sh" system "$tmp/package" "$binary"
 mkdir -p "$tmp/package/DEBIAN" "$(dirname "$output")"
 
-cat > "$tmp/package/DEBIAN/control" <<EOF
+cat > "$tmp/package/DEBIAN/control" <<CONTROL
 Package: devlinger
 Version: $version
 Architecture: amd64
-Maintainer: DevLinger contributors
-Description: Linux system tray monitor for local development services
-EOF
+Maintainer: $MAINTAINER
+Description: $SUMMARY
+CONTROL
 
 dpkg-deb --build --root-owner-group "$tmp/package" "$output"

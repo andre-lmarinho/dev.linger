@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
-
-root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-source "$root/metadata.sh"
+source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
+cd "$root"
 
 if [[ "${GITHUB_REF:-}" != refs/heads/main ]]; then
   echo 'Publishing is restricted to main' >&2
@@ -17,23 +16,18 @@ mkdir -m 700 "$GNUPGHOME"
 printf '%s' "$SIGNING_KEY" | gpg --batch --import
 printf '%s' "$SIGNING_PASSPHRASE" > "$tmp/passphrase"
 chmod 600 "$tmp/passphrase"
-key=$(gpg --batch --with-colons --list-secret-keys | awk -F: '$1 == "sec" { primary=1; next } primary && $1 == "fpr" { print $10; primary=0 }')
+key=$(gpg --batch --with-colons --list-secret-keys | fingerprints)
 if [[ "$key" != "$GPG_FINGERPRINT" ]]; then
   echo 'Expected exactly the signing key used by the installer' >&2
   exit 1
 fi
 
 version=$(<VERSION)
-
-if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-  echo "Invalid VERSION: $version" >&2
-  exit 1
-fi
-
+check_version "$version"
 tag="v$version"
 
 # Allow retries only when the published tag matches VERSION and HEAD.
-existing=$(git tag --points-at HEAD | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1 || true)
+existing=$(git tag --points-at HEAD | grep -E "^v$semver$" | sort -V | tail -1 || true)
 
 if [[ -n "$existing" ]]; then
   if [[ "$existing" != "$tag" ]]; then
@@ -59,7 +53,7 @@ if git ls-remote --exit-code --heads origin gh-pages >/dev/null; then
   git fetch -q origin refs/heads/gh-pages
   git -C "$repo" fetch -q "$PWD" "$(git rev-parse FETCH_HEAD)"
   git -C "$repo" checkout -q -b gh-pages FETCH_HEAD
-  oldkey=$(gpg --show-keys --with-colons "$repo/devlinger.gpg" | awk -F: '$1 == "pub" { primary=1; next } primary && $1 == "fpr" { print $10; exit }')
+  oldkey=$(gpg --show-keys --with-colons "$repo/devlinger.gpg" | fingerprints)
   if [[ "$oldkey" != "$key" ]]; then
     echo 'Signing key differs from the published key; key rotation requires a migration' >&2
     exit 1

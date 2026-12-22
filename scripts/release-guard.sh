@@ -3,26 +3,22 @@
 # State comes from arguments instead of the repository, so PR CI can test
 # every scenario (new release, retry, skip, rollback attempt, bad version).
 # Usage: release-guard.sh <version> <head-sha> <tags-file>
-#   tags-file: lines of "<tag> <commit-hash>" for existing v* tags
+#   tags-file: lines of "<tag> <commit-hash>"; tags that are not versions are ignored
 # Prints GITHUB_OUTPUT "key=value" lines on stdout; details go to stderr.
-
 set -euo pipefail
+source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 
 version=${1:?}
 head=${2:?}
 tags_file=${3:?}
-
-if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-  echo "Invalid VERSION: $version" >&2
-  exit 1
-fi
+check_version "$version"
 
 tag="v$version"
 
 echo "version=$version"
 echo "tag=$tag"
 
-mapfile -t tags < <(grep -E '^v[0-9]+\.[0-9]+\.[0-9]+ ' "$tags_file" || true)
+mapfile -t tags < <(grep -E "^v$semver " "$tags_file" || true)
 
 for entry in "${tags[@]}"; do
   if [[ "${entry%% *}" == "$tag" ]]; then
