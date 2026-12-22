@@ -148,6 +148,13 @@ func TestSmallMenusDropGroupActions(t *testing.T) {
 	}
 }
 
+func TestLongNamesAreCutBetweenCharacters(t *testing.T) {
+	want := "Stop " + strings.Repeat("é", maxNameLen) + "…"
+	if got := stopLabel(monitor.Service{Name: strings.Repeat("é", 60)}); got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
 func TestLongNamesAreCut(t *testing.T) {
 	long := strings.Repeat("x", 60)
 	for _, s := range []monitor.Service{{Name: long, PID: 1}, {Name: long, Docker: true, ContainerID: "c"}} {
@@ -266,9 +273,77 @@ func TestMenuOverDBus(t *testing.T) {
 	if len(find(t, tray, "a :3000").Children) != 3 {
 		t.Fatal("GetLayout changed the stored menu")
 	}
+	tray.Update(nil, errors.New("boom"))
+	if got := tray.props.GetMust("org.kde.StatusNotifierItem", "Title"); got != "DevLinger — Unable to read listeners" {
+		t.Fatalf("title after a failed scan: %q", got)
+	}
 	tray.Update(nil, nil)
 	if got := icon()[0].Data; got[(7*16+7)*4] != 160 {
 		t.Fatal("empty icon is not dimmed")
+	}
+	if got := tray.props.GetMust("org.kde.StatusNotifierItem", "Title"); got != "DevLinger — Nothing left running" {
+		t.Fatalf("title with nothing running: %q", got)
+	}
+}
+
+type notificationDaemon struct{ bodies chan string }
+
+func (d notificationDaemon) Notify(_ string, _ uint32, _, _, body string, _ []string, _ map[string]dbus.Variant, _ int32) (uint32, *dbus.Error) {
+	d.bodies <- body
+	return 1, nil
+}
+
+// D-Bus drops messages with invalid UTF-8, while Linux file and process names
+// may hold any bytes.
+func TestNamesThatAreNotUTF8OverDBus(t *testing.T) {
+	probeWatcher(t)
+	conn, err := dbus.ConnectSessionBus()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	daemon := notificationDaemon{make(chan string, 1)}
+	for name, export := range map[string]struct {
+		path   dbus.ObjectPath
+		object any
+	}{
+		"org.kde.StatusNotifierWatcher": {"/StatusNotifierWatcher", watcher{}},
+		"org.freedesktop.Notifications": {"/org/freedesktop/Notifications", daemon},
+	} {
+		if err := conn.Export(export.object, export.path, name); err != nil {
+			t.Fatal(err)
+		}
+		if reply, err := conn.RequestName(name, dbus.NameFlagDoNotQueue); err != nil || reply != dbus.RequestNameReplyPrimaryOwner {
+			t.Skipf("cannot own %s; run under dbus-run-session", name)
+		}
+	}
+	tray, err := New(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tray.Close()
+
+	service := monitor.Service{Name: "caf\xe9", Known: true, PID: 1, Project: "/w/loj\xe3", EditorOpen: true}
+	tray.Update([]monitor.Service{service}, nil)
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	var revision uint32
+	var menu layout
+	if err := conn.Object(tray.conn.Names()[0], menuPath).CallWithContext(ctx, "com.canonical.dbusmenu.GetLayout", 0, int32(0), int32(-1), []string{}).Store(&revision, &menu); err != nil {
+		t.Fatalf("GetLayout: %v", err)
+	}
+	if got := labels(children(menu)); !slices.Equal(got, []string{"loj\uFFFD"}) {
+		t.Errorf("menu: %q", got)
+	}
+	service.EditorOpen = false
+	tray.Update([]monitor.Service{service}, nil)
+	select {
+	case got := <-daemon.bodies:
+		if got != "caf\uFFFD" {
+			t.Errorf("notification: %q", got)
+		}
+	case <-time.After(3 * time.Second):
+		t.Error("the notification was lost")
 	}
 }
 
