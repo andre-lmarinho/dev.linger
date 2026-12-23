@@ -22,10 +22,6 @@ You need:
 
 Docker is optional.
 
-DevLinger only signals processes your user owns. It checks that the process ID
-still belongs to the process it listed before it sends `SIGTERM`, and it never
-sends `SIGKILL`. For containers, it only talks to the local Docker socket.
-
 ### Download
 
 Get a package and `SHA256SUMS` from the
@@ -48,14 +44,21 @@ The AppImage needs FUSE and `fusermount`. If it cannot mount, install your
 distribution's `fuse3` package or add `--appimage-extract-and-run` to the
 command.
 
+DevLinger only signals processes your user owns. It checks that the process ID
+still belongs to the process it listed before it sends `SIGTERM`, and it never
+sends `SIGKILL`. For containers, it only talks to the local Docker socket.
+
 ### APT repository
 
 On Debian or Ubuntu, the signed APT repository also gives you updates through
-`apt`. Download the installer, read it, then run it:
+`apt`. Download the installer and read it, then run it:
 
 ```sh
 curl -fsSLO https://andre-lmarinho.github.io/dev.linger/install.sh
 less install.sh
+```
+
+```sh
 bash install.sh
 ```
 
