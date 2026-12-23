@@ -8,8 +8,15 @@ maintainer: @MAINTAINER@
 description: @SUMMARY@
 homepage: @REPO_URL@
 license: MIT
+depends:
+  - @DEPENDS@
+recommends:
+  - @RECOMMENDS@
 
 contents:
-  - src: package-root/
-    dst: /
+  - src: package-root/usr/
+    dst: /usr
     type: tree
+  - src: package-root/etc/xdg/autostart/@APPID@.desktop
+    dst: /etc/xdg/autostart/@APPID@.desktop
+    type: config|noreplace

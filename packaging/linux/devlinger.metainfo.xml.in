@@ -14,7 +14,8 @@
     </p>
     <p>
       View project names and ports without keeping your development
-      tools open.
+      tools open. When an editor closes a project and leaves services
+      running, a notification offers to stop them.
     </p>
   </description>
 

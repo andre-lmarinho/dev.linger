@@ -19,7 +19,7 @@ expand() {
   local template=$1 name pair
   shift
   local substitutions=()
-  for name in APPID SUMMARY MAINTAINER REPO_URL PAGES_URL GPG_FINGERPRINT; do
+  for name in APPID SUMMARY MAINTAINER DEPENDS RECOMMENDS REPO_URL PAGES_URL GPG_FINGERPRINT; do
     substitutions+=(-e "s|@$name@|${!name}|g")
   done
   for pair in "$@"; do

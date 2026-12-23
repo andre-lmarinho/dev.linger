@@ -21,7 +21,13 @@ Package: devlinger
 Version: $version
 Architecture: amd64
 Maintainer: $MAINTAINER
+Section: utils
+Priority: optional
+Homepage: $REPO_URL
+Depends: $DEPENDS
+Recommends: $RECOMMENDS
 Description: $SUMMARY
 CONTROL
+echo "/etc/xdg/autostart/$APPID.desktop" > "$tmp/package/DEBIAN/conffiles"
 
 dpkg-deb --build --root-owner-group "$tmp/package" "$output"

@@ -30,7 +30,7 @@ then run the commands in the download directory.
 
 | Format | Install or run | Remove |
 | --- | --- | --- |
-| DEB | `sudo apt install ./devlinger_*_amd64.deb` | `sudo apt remove devlinger` |
+| DEB | `sudo apt install ./devlinger_*_amd64.deb` | `sudo apt purge devlinger` |
 | RPM | `sudo dnf install ./devlinger-*.x86_64.rpm` | `sudo rpm -e devlinger` |
 | AppImage | `chmod +x DevLinger-*.AppImage && ./DevLinger-*.AppImage` | Delete the file |
 

@@ -52,6 +52,20 @@ Version: $installed_version
 Description: $SUMMARY
 EOF
 
+# apt-get upgrade holds back a package whose new dependencies or
+# recommendations are not installed.
+for name in "$DEPENDS" "$RECOMMENDS"; do
+  cat >> "$tmp/apt/status" <<EOF
+
+Package: $name
+Status: install ok installed
+Maintainer: $MAINTAINER
+Architecture: all
+Version: 1
+Description: $name
+EOF
+done
+
 opts=(
   -o "Dir::Etc::sourcelist=$tmp/apt/etc/sources.list"
   -o Dir::Etc::sourceparts=-
@@ -75,6 +89,10 @@ apt-get "${opts[@]}" -s upgrade |
 package="$tmp/devlinger_${version}_amd64.deb"
 
 [[ $(dpkg-deb -f "$package" Version) == "$version" ]]
+
+[[ $(dpkg-deb -f "$package" Depends) == "$DEPENDS" ]]
+dpkg-deb --ctrl-tarfile "$package" | tar -xO ./conffiles |
+  grep -qx "/etc/xdg/autostart/$APPID.desktop"
 
 package_root="$tmp/package-root"
 mkdir -p "$package_root"

@@ -62,7 +62,7 @@ jobs:
 
     steps:
       - name: Install build dependencies
-        run: pacman -Sy --noconfirm --needed go git
+        run: pacman -Sy --noconfirm --needed go git namcap
 
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -103,6 +103,10 @@ jobs:
         run: |
           pacman -Qip /tmp/devlinger-aur/*.pkg.tar.zst
           pacman -Qlp /tmp/devlinger-aur/*.pkg.tar.zst
+
+          report=$(namcap /tmp/devlinger-aur/PKGBUILD /tmp/devlinger-aur/*.pkg.tar.zst)
+          echo "$report"
+          ! grep -q ' E: ' <<<"$report"
 
   appimage:
     runs-on: ubuntu-latest
