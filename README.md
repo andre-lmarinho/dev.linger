@@ -8,18 +8,58 @@ sits in the Linux tray, lists what is still running by project, and stops it
 from the menu. When an editor closes a project and leaves services behind,
 DevLinger tells you.
 
-```text
-shop :5173, :5432     ▸    Stop all (2)
-api :8000             ▸    ──────────────────────────
-Other listeners (1)   ▸    Stop Vite :5173
-──────────────────         Stop Docker Compose (1) :5432
-Stop everything       ▸    ──────────────────────────
-                           Open localhost:5173
-```
+![VS Code closes on a project named shop. A DevLinger notification lists Vite on port 5173 and Docker Compose on port 5432 as still running. A click on Stop all (2) stops both, and the tray menu then says Nothing left running.](docs/demo.gif)
 
 ## Install
 
-On Debian or Ubuntu (amd64), install from the signed APT repository:
+You need:
+
+- Linux on x86_64
+- a session D-Bus, which desktop sessions normally start
+- a tray that provides a StatusNotifierWatcher. On GNOME that usually means
+  the [AppIndicator extension](https://extensions.gnome.org/extension/615/appindicator-support/).
+  Without a tray, DevLinger waits for one and shows nothing.
+
+Docker is optional.
+
+DevLinger only signals processes your user owns. It checks that the process ID
+still belongs to the process it listed before it sends `SIGTERM`, and it never
+sends `SIGKILL`. For containers, it only talks to the local Docker socket.
+
+### Download
+
+Get a package and `SHA256SUMS` from the
+[latest release](https://github.com/andre-lmarinho/dev.linger/releases/latest),
+then run the commands in the download directory.
+
+| Format | Install or run | Remove |
+| --- | --- | --- |
+| DEB | `sudo apt install ./devlinger_*_amd64.deb` | `sudo apt remove devlinger` |
+| RPM | `sudo dnf install ./devlinger-*.x86_64.rpm` | `sudo rpm -e devlinger` |
+| AppImage | `chmod +x DevLinger-*.AppImage && ./DevLinger-*.AppImage` | Delete the file |
+
+To check the files you downloaded:
+
+```sh
+sha256sum --check --ignore-missing SHA256SUMS
+```
+
+The AppImage needs FUSE and `fusermount`. If it cannot mount, install your
+distribution's `fuse3` package or add `--appimage-extract-and-run` to the
+command.
+
+### APT repository
+
+On Debian or Ubuntu, the signed APT repository also gives you updates through
+`apt`. Download the installer, read it, then run it:
+
+```sh
+curl -fsSLO https://andre-lmarinho.github.io/dev.linger/install.sh
+less install.sh
+bash install.sh
+```
+
+Or in one step:
 
 ```sh
 curl -fsSL https://andre-lmarinho.github.io/dev.linger/install.sh | bash
@@ -28,19 +68,18 @@ curl -fsSL https://andre-lmarinho.github.io/dev.linger/install.sh | bash
 The script adds the repository, installs the package, and starts DevLinger if
 you are in a desktop session and it is not already running. It is built from
 [`scripts/install.sh.in`](scripts/install.sh.in) and
-[`metadata.sh`](metadata.sh), so you can read it first.
+[`metadata.sh`](metadata.sh).
 
-Update with `sudo apt update && sudo apt upgrade`, then restart the app. Remove
-it with `sudo apt remove devlinger`. The repository stays until you delete
+Update with `sudo apt update && sudo apt upgrade`, then restart the app. After
+you remove the package, the repository stays until you delete
 `/etc/apt/sources.list.d/devlinger.list` and `/usr/share/keyrings/devlinger.gpg`.
 If you installed the `v0.1.0` DEB, run the install command once to move to the
 repository.
 
-For other distributions, the
-[latest release](https://github.com/andre-lmarinho/dev.linger/releases/latest)
-has a DEB, an RPM, an AppImage, and `SHA256SUMS`. Remove the RPM with
-`sudo rpm -e devlinger`. The AUR package is not published yet; Arch users can
-run `scripts/build-aur.sh VERSION` with a released version, then `makepkg` in
+### Arch Linux and source
+
+The AUR package is not published yet. Arch users can run
+`scripts/build-aur.sh VERSION` with a released version, then `makepkg -si` in
 `dist/aur`.
 
 To build from source you need Go 1.27.3 or later:
@@ -48,10 +87,6 @@ To build from source you need Go 1.27.3 or later:
 ```sh
 go build -o devlinger . && ./devlinger
 ```
-
-DevLinger needs a session D-Bus and a tray that provides a
-StatusNotifierWatcher. On GNOME that usually means the AppIndicator extension.
-Docker is optional.
 
 ## The menu
 
