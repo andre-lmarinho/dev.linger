@@ -26,18 +26,11 @@ Every measurement runs on the same synthetic input, created per run — the host
 - 2 Compose projects with 3 containers each
 - 2 independent containers
 
-`TestControlledWorkload` verifies the workload shape and its expected output (12 top-level services). `internal/tray`'s `layoutServices()` mirrors the same shape for the menu.
+`TestControlledWorkload` verifies the workload shape and its expected output (12 top-level services). `internal/tray`'s `layoutWorkload()` mirrors the same shape for the menu.
 
 ## Budgets
 
-The budgets live in code, with margin for Go toolchain updates:
-
-| Budget | allocs/op | B/op |
-|---|---:|---:|
-| Discovery (full pipeline) | ≤ 15,200 | ≤ 1,400,000 |
-| Layout (menu update + render) | ≤ 660 | ≤ 42,600 |
-
-Observed values and verification instructions live in [baseline.md](baseline.md).
+The budgets live in `TestDiscoveryBudget` (the full scan) and `TestLayoutBudget` (the menu update and render), with margin for Go toolchain updates. [baseline.md](baseline.md) lists them next to the observed values and explains how to verify them.
 
 Raising a budget is a product decision: it requires a change that grows real work and must be stated in the PR. Lowering one after an optimization is welcome.
 
@@ -56,6 +49,6 @@ The comparator answers one question: does the candidate do more work than the ba
 python3 benchmarks/compare.py /absolute/path/to/base /absolute/path/to/candidate
 ```
 
-It requires both revisions to contain identical benchmark and fixture sources. Those sources are discovered by the `*perf_test.go` naming convention in `internal/monitor` and `internal/tray`, so a new fixture is protected automatically. The comparator compiles each revision's test and release binaries with the same Go toolchain, and reports `allocs/op`, `B/op` and binary size. It exits non-zero when the candidate allocates more per operation, allocates more bytes (1% tolerance), or produces a larger release binary. Base and candidate run in the same invocation, so hardware, OS and Go version are shared conditions, not baseline data.
+It requires both revisions to contain identical benchmark and fixture sources. Those sources are discovered by the `*perf_test.go` naming convention in `internal/monitor` and `internal/tray`, so a new fixture is protected automatically. The comparator compiles each revision's tests and builds its release binary with `scripts/build-binary.sh`, both with the same Go toolchain, and reports `allocs/op`, `B/op` and binary size. It exits non-zero when the candidate allocates more per operation, allocates more bytes (1% tolerance), or produces a larger release binary. Base and candidate run in the same invocation, so hardware, OS and Go version are shared conditions, not baseline data.
 
 Raw one-off notes may be kept under `benchmarks/experiments/` (ignored by Git). Anything that cannot be reproduced identically on another machine does not belong in the repository.

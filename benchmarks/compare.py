@@ -21,9 +21,11 @@ PACKAGES = {
 }
 BENCHMARK = re.compile(
     r"^(Benchmark\S+?)(?:-\d+)?\s+\d+\s+"
-    r"(\d+(?:\.\d+)?)\s+ns/op\s+(\d+)\s+B/op\s+(\d+)\s+allocs/op$"
+    r"[\d.]+\s+ns/op\s+(\d+)\s+B/op\s+(\d+)\s+allocs/op$"
 )
-BYTES_TOLERANCE = 0.01
+RELEASE_BINARY = ("Release binary", "bytes")
+# How much each metric may grow, as a fraction. B/op varies with GC state.
+TOLERANCE = {"B/op": 0.01, "allocs/op": 0, "bytes": 0}
 
 
 def run(command, cwd, env=None):
@@ -63,11 +65,9 @@ def parse(output):
     for line in output.splitlines():
         match = BENCHMARK.match(line)
         if match:
-            result[match.group(1)] = (
-                float(match.group(2)),
-                int(match.group(3)),
-                int(match.group(4)),
-            )
+            name = match.group(1).removeprefix("Benchmark")
+            result[name, "B/op"] = int(match.group(2))
+            result[name, "allocs/op"] = int(match.group(3))
     return result
 
 
@@ -106,7 +106,6 @@ def main():
     with tempfile.TemporaryDirectory(prefix="devlinger-benchmark-") as tmp:
         tmp = Path(tmp)
         measurements = {}
-        sizes = {}
         for version, root in roots.items():
             combined = {}
             for package, pattern in PACKAGES.items():
@@ -129,43 +128,27 @@ def main():
                 combined.update(parsed)
 
             release = tmp / f"{version}-release"
-            build([
-                "go", "build", "-trimpath", "-ldflags=-s -w",
-                "-o", str(release), ".",
-            ], version, root)
-            sizes[version] = release.stat().st_size
+            build(["scripts/build-binary.sh", str(release)], version, root)
+            combined[RELEASE_BINARY] = release.stat().st_size
             measurements[version] = combined
 
-    if measurements["base"].keys() != measurements["candidate"].keys():
+    base, candidate = measurements["base"], measurements["candidate"]
+    if base.keys() != candidate.keys():
         raise SystemExit("base and candidate produced different benchmark names")
 
     regressions = []
     print("| Benchmark | Metric | Base | Candidate | Change | Verdict |")
     print("|---|---:|---:|---:|---:|---|")
-    for name in sorted(measurements["base"]):
-        short = name.removeprefix("Benchmark")
-        for column, label in enumerate(("ns/op", "B/op", "allocs/op")):
-            if label == "ns/op":
-                continue  # machine-local; not an indicator
-            before = measurements["base"][name][column]
-            after = measurements["candidate"][name][column]
-            verdict = "OK"
-            if label == "allocs/op" and after > before:
-                verdict = "REGRESSION"
-            if label == "B/op" and after > before * (1 + BYTES_TOLERANCE):
-                verdict = "REGRESSION"
-            if verdict == "REGRESSION":
-                regressions.append(f"{short} {label}: {before} -> {after}")
-            print(
-                f"| {short} | {label} | {before:g} | {after:g} | "
-                f"{delta(before, after)} | {verdict} |"
-            )
-
-    before, after = sizes["base"], sizes["candidate"]
-    verdict = "REGRESSION" if after > before else "OK"
-    if verdict == "REGRESSION":
-        regressions.append(f"Release binary: {before} -> {after}")
-    print(f"| Release binary | bytes | {before} | {after} | {delta(before, after)} | {verdict} |")
+    for (name, metric), before in sorted(base.items()):
+        after = candidate[name, metric]
+        verdict = "OK"
+        if after > before * (1 + TOLERANCE[metric]):
+            verdict = "REGRESSION"
+            regressions.append(f"{name} {metric}: {before} -> {after}")
+        print(
+            f"| {name} | {metric} | {before} | {after} | "
+            f"{delta(before, after)} | {verdict} |"
+        )
 
     if regressions:
         print("\nRegressions:", "; ".join(regressions), file=sys.stderr)

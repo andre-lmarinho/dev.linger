@@ -2,29 +2,8 @@ package tray
 
 import (
 	"testing"
+
+	"github.com/devlinger/devlinger/internal/budget"
 )
 
-// TestLayoutBudget is the checked-in performance baseline for the menu:
-// hardware-independent and identical on any machine. Raise the budgets only
-// for an explained product change.
-func TestLayoutBudget(t *testing.T) {
-	if raceDetector {
-		t.Skip("allocation budgets are not meaningful under the race detector")
-	}
-	run := layoutWorkload()
-	result := testing.Benchmark(func(b *testing.B) {
-		b.ReportAllocs()
-		for b.Loop() {
-			run()
-		}
-	})
-	const maxAllocs, maxBytes = 660, 42_600
-	if got := result.AllocsPerOp(); got > maxAllocs {
-		t.Fatalf("layout allocs/op %d exceeds budget %d", got, maxAllocs)
-	}
-	if got := result.AllocedBytesPerOp(); got > maxBytes {
-		t.Fatalf("layout B/op %d exceeds budget %d", got, maxBytes)
-	}
-	t.Logf("layout allocs/op %d, B/op %d (budget %d / %d)",
-		result.AllocsPerOp(), result.AllocedBytesPerOp(), maxAllocs, maxBytes)
-}
+func TestLayoutBudget(t *testing.T) { budget.Check(t, 660, 42_600, layoutWorkload()) }

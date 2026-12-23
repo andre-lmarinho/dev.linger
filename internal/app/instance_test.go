@@ -7,7 +7,7 @@ import (
 
 func TestSingleInstance(t *testing.T) {
 	if os.Getenv("DBUS_SESSION_BUS_ADDRESS") == "" {
-		t.Skip("no session bus")
+		t.Skip("no session bus; run under dbus-run-session")
 	}
 
 	first, acquired, err := Acquire()
@@ -15,7 +15,7 @@ func TestSingleInstance(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !acquired {
-		t.Fatal("first instance should acquire the name")
+		t.Skip("DevLinger is running on this session bus; run under dbus-run-session")
 	}
 	defer first.Close()
 
