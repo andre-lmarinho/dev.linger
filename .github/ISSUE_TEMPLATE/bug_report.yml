@@ -1,0 +1,46 @@
+name: Bug report
+description: Something DevLinger does wrong or fails to do
+labels: [bug]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What happened?
+      description: What you did, what you expected, and what DevLinger did.
+    validations:
+      required: true
+  - type: input
+    id: distro
+    attributes:
+      label: Distribution
+      placeholder: Fedora 43
+    validations:
+      required: true
+  - type: input
+    id: desktop
+    attributes:
+      label: Desktop and tray
+      placeholder: GNOME 49 with the AppIndicator extension
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: DevLinger version
+      description: The package version, or the version in the AppImage file name.
+      placeholder: 0.4.4
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: Installed from
+      options: [APT repository, DEB, RPM, AppImage, Arch package, Source]
+    validations:
+      required: true
+  - type: input
+    id: editor
+    attributes:
+      label: Editor
+      description: Fill this in if the problem involves an editor.
+      placeholder: VS Code 1.107
