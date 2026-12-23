@@ -130,3 +130,19 @@ SHA1: b65b30babd526be4b598dc93b8c82cbabf5a8c5f
 SHA256: c9228ba7057adb3a621031359feb5f88b64fbbeae895686e1226ecdf99d06902
 Description: Monitor and stop local development services from the Linux system tray
 
+Package: devlinger
+Version: 0.4.5
+Architecture: amd64
+Maintainer: André Marinho <hey@andremarinho.me>
+Depends: hicolor-icon-theme
+Recommends: xdg-utils
+Filename: pool/devlinger_0.4.5_amd64.deb
+Size: 2967318
+MD5sum: e7302bca940569edeead9a35bee09060
+SHA1: dd108e092e1dacd2f34ef57d695cf36b1e627a1d
+SHA256: 3fbde440e0ba1581d94b629f3d113d11f19c641629756c5ad04bc28982075743
+Section: utils
+Priority: optional
+Homepage: https://github.com/andre-lmarinho/dev.linger
+Description: Monitor and stop local development services from the Linux system tray
+
