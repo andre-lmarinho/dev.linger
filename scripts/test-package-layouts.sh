@@ -14,7 +14,7 @@ trap 'rm -rf "$tmp"' EXIT
 manifest() {
   (
     cd "$1"
-    find . -printf '%P|%y|%m|%l\n' | sort
+    find . -mindepth 1 -printf '%P|%y|%m|%l\n' | sort
   )
 }
 

@@ -1,3 +1,4 @@
+# Maintainer: andre-lmarinho <https://github.com/andre-lmarinho>
 pkgname=devlinger
 pkgver=@VERSION@
 pkgrel=1
@@ -5,7 +6,12 @@ pkgdesc='@SUMMARY@'
 arch=('x86_64')
 url='@REPO_URL@'
 license=('MIT')
+depends=('@DEPENDS@')
+optdepends=('@RECOMMENDS@: open development servers from the menu')
 makedepends=('go')
+backup=('etc/xdg/autostart/@APPID@.desktop')
+# The release binary carries no debug symbols to split out.
+options=('!debug')
 source=("${pkgname}-${pkgver}.tar.gz::${url}/archive/refs/tags/v${pkgver}.tar.gz")
 sha256sums=('@SHA256@')
 

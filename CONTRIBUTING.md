@@ -35,6 +35,18 @@ A release also needs a `<release>` entry for the new version in
 [`packaging/linux/devlinger.metainfo.xml.in`](packaging/linux/devlinger.metainfo.xml.in).
 `scripts/test-release.sh` fails without it.
 
+The AUR package is published by hand after each release. Run
+`scripts/build-aur.sh VERSION`, then on Arch, in a clone of the AUR repository:
+
+```sh
+cp /path/to/dev.linger/dist/aur/PKGBUILD .
+makepkg --cleanbuild --syncdeps --install
+namcap PKGBUILD devlinger-*.pkg.tar.zst
+makepkg --printsrcinfo > .SRCINFO
+```
+
+Commit `PKGBUILD` and `.SRCINFO`, then push.
+
 If a release fails, inspect and rerun **Publish Linux release** in GitHub
 Actions. A retry is safe while the tag points to the same commit. Do not
 casually change published tags, `gh-pages`, or the signing key. Existing
