@@ -2,7 +2,7 @@
 # workflow. internal/app compiles the AppID in and its test compares the two.
 APPID=io.github.devlinger.DevLinger
 SUMMARY='Monitor and stop local development services from the Linux system tray'
-MAINTAINER='DevLinger contributors'
+MAINTAINER='André Marinho <hey@andremarinho.me>'
 
 # Every package format declares these. The names are the same in Debian,
 # Fedora and Arch.

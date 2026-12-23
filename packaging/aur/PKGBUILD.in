@@ -1,4 +1,4 @@
-# Maintainer: andre-lmarinho <https://github.com/andre-lmarinho>
+# Maintainer: @MAINTAINER@
 pkgname=devlinger
 pkgver=@VERSION@
 pkgrel=1
