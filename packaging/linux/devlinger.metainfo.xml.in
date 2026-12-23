@@ -26,6 +26,13 @@
   <url type="homepage">@REPO_URL@</url>
   <url type="bugtracker">@REPO_URL@/issues</url>
 
+  <screenshots>
+    <screenshot type="default">
+      <caption>The tray menu lists the services of a project and stops them</caption>
+      <image type="source" width="1120" height="630">@REPO_URL@/raw/643f94fe3cb18e8aa0d798aad10a8bcdedf3a300/docs/menu.png</image>
+    </screenshot>
+  </screenshots>
+
   <releases>
     <release version="0.4.4" date="2026-12-22" />
     <release version="0.4.3" date="2026-12-20" />
