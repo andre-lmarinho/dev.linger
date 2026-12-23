@@ -76,7 +76,7 @@ you are in a desktop session and it is not already running. It is built from
 Update with `sudo apt update && sudo apt upgrade`, then restart the app. After
 you remove the package, the repository stays until you delete
 `/etc/apt/sources.list.d/devlinger.list` and `/usr/share/keyrings/devlinger.gpg`.
-If you installed the `v0.1.0` DEB, run the install command once to move to the
+If you installed the `v0.1.0` DEB, run the installer once to move to the
 repository.
 
 ### Arch Linux and source
